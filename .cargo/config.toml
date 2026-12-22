@@ -1,0 +1,6 @@
+[build]
+rustflags = [
+    "--remap-path-prefix=D:\\AI\\Projects\\Hyperclack=/hyperclack",
+    "--remap-path-prefix=D:\\AI\\Runtimes\\cargo=/cargo",
+    "--remap-path-prefix=D:\\AI\\Runtimes\\rustup=/rustup",
+]

@@ -1,0 +1,28 @@
+# HyperClack
+
+**HyperClack** is a lightweight, standalone mechanical keyboard acoustic synthesizer for **Windows**, **macOS**, and **Linux**, built in Rust with 22 embedded remastered switch packs, low-latency polyphonic audio mixing, and an animated hardware-inspired UI.
+
+## Features
+
+- **22 Remastered Switch Packs**: Acoustically shaped and embedded directly into the binary as compact `.hcp` containers (`C-MX Black/Blue/Brown/Red ABS & PBT`, `Alps Blue`, `Holy Panda`, `Alpaca Linear`, `EG Crystal Purple`, `EG Oreo`, `Gat Ink Black/Red`, `Gat Tealios`, `Model-M Spring`, `Box Navy`, `NK Cream`, `Topre Hybrid PBT`, `Topre Classic`, `Studio Joy`).
+- **Low-Latency 32-Voice Audio Engine (`hc-audio`)**: Native WASAPI shared-mode mixer on Windows and CoreAudio/ALSA (`cpal`) on macOS & Linux, with equal-power QWERTY spatial panning, per-strike pitch jitter, key-up release balance, global pitch tuning, and soft-clipping gain.
+- **Tactile Hardware UI**: Native Direct3D 11 + Direct2D + DirectComposition HyperGlass on Windows and anti-aliased native windowing on macOS & Linux — featuring a 61-key staggered ANSI 60% mechanical keyboard, 4 animated rotary knobs (`Volume`, `Stereo`, `Key-Up`, `Pitch`), switch-matched 3D backlit keycap icon, electric power-on current animation, and live dual-layer oscilloscope.
+- **System-Wide Key Listening**: Low-level global keyboard hook (`WH_KEYBOARD_LL` on Windows, `CGEventTap` on macOS) with OS auto-repeat filtering and `Alt+Shift+K` (`Option+Shift+K` on macOS) quick toggle.
+
+## Download & Install
+
+Grab the latest release from [GitHub Releases](https://github.com/jokwa135/hyperclack/releases):
+
+- **Windows (x64)**: Run `HyperClack-*-windows-x64-setup.exe` (or use the portable `.zip`).
+- **macOS (Apple Silicon & Intel Universal)**: Open `HyperClack-*-macos-universal.dmg` and drag **HyperClack** into **Applications**. Grant Accessibility permission when prompted so global keystrokes trigger switch audio.
+- **Linux (x64)**: Install `HyperClack-*-linux-x64.deb` (`sudo apt install ./HyperClack-*-linux-x64.deb`) or extract `HyperClack-*-linux-x64.tar.gz`.
+
+## Building from Source
+
+```bash
+cargo build --release -p hyperclack
+```
+
+## License
+
+MIT. Switch source recordings include MIT-licensed recordings from kbsim (Thomas Lai), Mechvibes (Hải Nguyễn), and Type Joy (Web Dev Cody).
