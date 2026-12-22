@@ -18,10 +18,12 @@ use windows::Win32::Foundation::{HINSTANCE, LPARAM, LRESULT, WPARAM};
 #[cfg(windows)]
 use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
 #[cfg(windows)]
+use std::sync::atomic::{AtomicBool, Ordering};
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, DispatchMessageW, GetMessageW, KBDLLHOOKSTRUCT, LLKHF_EXTENDED, MSG,
-    SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, WH_KEYBOARD_LL, WM_KEYDOWN,
-    WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP,
+    SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, WH_KEYBOARD_LL, WH_MOUSE_LL,
+    WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_RBUTTONDOWN, WM_RBUTTONUP,
+    WM_SYSKEYDOWN, WM_SYSKEYUP,
 };
 
 use crate::mixer::AudioEngine;
@@ -122,6 +124,7 @@ fn vk_to_dom_code(vk: u32, extended: bool) -> Option<&'static str> {
         0x09 => "Tab",
         0x0C => "Clear",
         0x0D => if extended { "NumpadEnter" } else { "Enter" },
+        0x13 => "Pause",
         0x14 => "CapsLock",
         0x1B => "Escape",
         0x20 => "Space",
@@ -133,6 +136,9 @@ fn vk_to_dom_code(vk: u32, extended: bool) -> Option<&'static str> {
         0x26 => "ArrowUp",
         0x27 => "ArrowRight",
         0x28 => "ArrowDown",
+        0x2C => "PrintScreen",
+        0x2D => "Insert",
+        0x2E => "Delete",
 
         0x30 => "Digit0",
         0x31 => "Digit1",
@@ -172,9 +178,26 @@ fn vk_to_dom_code(vk: u32, extended: bool) -> Option<&'static str> {
         0x59 => "KeyY",
         0x5A => "KeyZ",
 
-        0x5B | 0x5C => "MetaLeft",
+        0x5B => "MetaLeft",
+        0x5C => "MetaRight",
+        0x5D => "Menu",
+        0x60 => "Numpad0",
+        0x61 => "Numpad1",
+        0x62 => "Numpad2",
+        0x63 => "Numpad3",
+        0x64 => "Numpad4",
+        0x65 => "Numpad5",
+        0x66 => "Numpad6",
+        0x67 => "Numpad7",
+        0x68 => "Numpad8",
+        0x69 => "Numpad9",
         0x6A => "NumpadMultiply",
         0x6B => "NumpadAdd",
+        0x6D => "NumpadSubtract",
+        0x6E => "NumpadDecimal",
+        0x6F => "NumpadDivide",
+        0x90 => "NumLock",
+        0x91 => "ScrollLock",
 
         0x70 => "F1",
         0x71 => "F2",
@@ -191,7 +214,8 @@ fn vk_to_dom_code(vk: u32, extended: bool) -> Option<&'static str> {
 
         0xA0 | 0x10 => "ShiftLeft",
         0xA1 => "ShiftRight",
-        0xA2 | 0xA3 | 0x11 => "ControlLeft",
+        0xA2 | 0x11 => "ControlLeft",
+        0xA3 => "ControlRight",
         0xA4 | 0x12 => "AltLeft",
         0xA5 => "AltRight",
 
@@ -209,6 +233,60 @@ fn vk_to_dom_code(vk: u32, extended: bool) -> Option<&'static str> {
         _ => "default",
     })
 }
+
+#[cfg(windows)]
+struct MouseHookCtx {
+    engine: Arc<AudioEngine>,
+    active: Arc<AtomicBool>,
+}
+
+#[cfg(windows)]
+static MOUSE_CTX: OnceLock<MouseHookCtx> = OnceLock::new();
+
+#[cfg(windows)]
+pub fn start_mouse_hook(engine: Arc<AudioEngine>, active: Arc<AtomicBool>) {
+    let _ = MOUSE_CTX.set(MouseHookCtx { engine, active });
+    let _ = std::thread::Builder::new()
+        .name("hc-mouse-hook".into())
+        .spawn(|| unsafe {
+            let Ok(hook) = SetWindowsHookExW(
+                WH_MOUSE_LL,
+                Some(ll_mouse_proc),
+                Some(HINSTANCE::default()),
+                0,
+            ) else {
+                log::error!("Failed to install WH_MOUSE_LL hook");
+                return;
+            };
+            let mut msg = MSG::default();
+            while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+            let _ = UnhookWindowsHookEx(hook);
+        });
+}
+
+#[cfg(windows)]
+unsafe extern "system" fn ll_mouse_proc(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if code >= 0
+        && let Some(ctx) = MOUSE_CTX.get()
+        && ctx.active.load(Ordering::Relaxed)
+    {
+        let msg = wp.0 as u32;
+        match msg {
+            WM_LBUTTONDOWN => ctx.engine.play_mouse_click(false, true),
+            WM_LBUTTONUP => ctx.engine.play_mouse_click(false, false),
+            WM_RBUTTONDOWN => ctx.engine.play_mouse_click(true, true),
+            WM_RBUTTONUP => ctx.engine.play_mouse_click(true, false),
+            _ => {}
+        }
+    }
+    CallNextHookEx(None, code, wp, lp)
+}
+
+#[cfg(not(windows))]
+pub fn start_mouse_hook(_engine: Arc<AudioEngine>, _active: Arc<std::sync::atomic::AtomicBool>) {}
 
 #[cfg(target_os = "macos")]
 pub fn start_keyboard_hook(engine: Arc<AudioEngine>, tx: Sender<HookEvent>) {

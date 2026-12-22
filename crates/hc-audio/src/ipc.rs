@@ -45,7 +45,7 @@ fn generate_token() -> String {
         .unwrap_or(0);
     let pid = std::process::id();
     let mut h = Sha256::new();
-    h.update(format!("hyperclack-{pid}-{nanos}").as_bytes());
+    h.update(format!("clackit-{pid}-{nanos}").as_bytes());
     h.finalize().iter().take(16).map(|b| format!("{b:02x}")).collect()
 }
 
@@ -135,49 +135,49 @@ where
 
     let method = req.get("method").and_then(Value::as_str).unwrap_or("");
     let result = match method {
-        "hyperclack.ping" => json!({"ok": true, "version": env!("CARGO_PKG_VERSION")}),
-        "hyperclack.status" => get_status(),
-        "hyperclack.show" => {
+        "clackit.ping" => json!({"ok": true, "version": env!("CARGO_PKG_VERSION")}),
+        "clackit.status" => get_status(),
+        "clackit.show" => {
             on_cmd(IpcCommand::Show);
             json!({"ok": true})
         }
-        "hyperclack.hide" => {
+        "clackit.hide" => {
             on_cmd(IpcCommand::Hide);
             json!({"ok": true})
         }
-        "hyperclack.toggle" => {
+        "clackit.toggle" => {
             on_cmd(IpcCommand::ToggleEnabled);
             json!({"ok": true})
         }
-        "hyperclack.set_enabled" => {
+        "clackit.set_enabled" => {
             if let Some(b) = params.get("enabled").and_then(Value::as_bool) {
                 on_cmd(IpcCommand::SetEnabled(b));
             }
             json!({"ok": true})
         }
-        "hyperclack.set_pack" => {
+        "clackit.set_pack" => {
             if let Some(p) = params.get("pack").and_then(Value::as_str) {
                 on_cmd(IpcCommand::SetPack(p.to_string()));
             }
             json!({"ok": true})
         }
-        "hyperclack.set_volume" => {
+        "clackit.set_volume" => {
             if let Some(v) = params.get("volume").and_then(Value::as_f64) {
                 on_cmd(IpcCommand::SetVolume(v as f32));
             }
             json!({"ok": true})
         }
-        "hyperclack.set_stereo" => {
+        "clackit.set_stereo" => {
             if let Some(v) = params.get("stereo").and_then(Value::as_f64) {
                 on_cmd(IpcCommand::SetStereo(v as f32));
             }
             json!({"ok": true})
         }
-        "hyperclack.play_demo" => {
+        "clackit.play_demo" => {
             on_cmd(IpcCommand::PlayDemo);
             json!({"ok": true})
         }
-        "hyperclack.syncGlass" => {
+        "clackit.syncGlass" => {
             on_cmd(IpcCommand::SyncGlass {
                 frost: params.get("frost").and_then(Value::as_f64).map(|v| v as f32),
                 tint: params.get("tint").and_then(Value::as_f64).map(|v| v as f32),
@@ -187,7 +187,7 @@ where
             });
             json!({"ok": true})
         }
-        "hyperclack.quit" => {
+        "clackit.quit" => {
             on_cmd(IpcCommand::Quit);
             json!({"ok": true})
         }

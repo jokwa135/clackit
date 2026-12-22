@@ -212,7 +212,7 @@ pub fn set_exclude_from_capture(hwnd: isize, exclude: bool) {
     if hwnd == 0 {
         return;
     }
-    if exclude && std::env::var_os("HYPERISLE_REVEAL").is_some() {
+    if exclude && std::env::var_os("CLACKIT_REVEAL").is_some() {
         return;
     }
     unsafe {

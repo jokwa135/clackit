@@ -1,14 +1,14 @@
 # WinGet Package Manifest (ready to submit to microsoft/winget-pkgs or install locally with `winget install -m`)
-PackageIdentifier: jokwa135.HyperClack
-PackageVersion: 1.0.1
+PackageIdentifier: jokwa135.CLACKit
+PackageVersion: 1.1.0
 PackageLocale: en-US
 Publisher: Joshua Santillan
 PublisherUrl: https://github.com/jokwa135
-PublisherSupportUrl: https://github.com/jokwa135/hyperclack/issues
-PackageName: HyperClack
-PackageUrl: https://github.com/jokwa135/hyperclack
+PublisherSupportUrl: https://github.com/jokwa135/clackit/issues
+PackageName: CLACKit
+PackageUrl: https://github.com/jokwa135/clackit
 License: MIT
-LicenseUrl: https://github.com/jokwa135/hyperclack/blob/main/LICENSE
+LicenseUrl: https://github.com/jokwa135/clackit/blob/main/LICENSE
 ShortDescription: Standalone mechanical keyboard acoustic synthesizer with 22 remastered switch packs
 Tags:
   - keyboard
@@ -20,7 +20,7 @@ InstallerType: inno
 Scope: user
 Installers:
   - Architecture: x64
-    InstallerUrl: https://github.com/jokwa135/hyperclack/releases/download/v1.0.1/HyperClack-1.0.1-windows-x64-setup.exe
+    InstallerUrl: https://github.com/jokwa135/clackit/releases/download/v1.1.0/CLACKit-1.1.0-windows-x64-setup.exe
     InstallerSha256: E2B40DA00EE9A0471DD7C158696D3FD4DFE372FF19052C77E4DBFA0FC9D12294
 ManifestType: singleton
 ManifestVersion: 1.6.0

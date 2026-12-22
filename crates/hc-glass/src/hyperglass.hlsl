@@ -1,4 +1,4 @@
-// hyperglass.hlsl - Liquid HyperGlass shader for HyperIsle
+// hyperglass.hlsl - Liquid HyperGlass shader for CLACKit
 // Optical refraction (IOR 1.5), Jimenez 13-tap mip frost, chromatic dispersion,
 // adaptive specular rim, soft outer drop shadow, and seamless Notch <-> Floating morph.
 

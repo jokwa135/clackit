@@ -1,53 +1,64 @@
-//! Windows System Tray icon (`Shell_NotifyIconW`) for quick show/hide, pause/resume, and quit.
+//! Windows System Tray icon (`Shell_NotifyIconW`) with quick-switch pack submenu,
+//! pause/resume, Start with Windows toggle, and quit.
 
 #![allow(unsafe_op_in_unsafe_fn)]
 
+use std::sync::Arc;
+
 use crossbeam_channel::Sender;
-#[cfg(windows)]
-use std::sync::OnceLock;
-#[cfg(windows)]
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
-#[cfg(windows)]
-use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-#[cfg(windows)]
-use windows::Win32::UI::Shell::{
-    NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW, Shell_NotifyIconW,
-};
-#[cfg(windows)]
-use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DispatchMessageW,
-    GetCursorPos, GetMessageW, IDI_APPLICATION, LoadIconW, MF_SEPARATOR, MF_STRING, MSG,
-    PostQuitMessage, RegisterClassW, SetForegroundWindow, TPM_BOTTOMALIGN, TPM_LEFTALIGN,
-    TrackPopupMenu, TranslateMessage, WM_APP, WM_COMMAND, WM_DESTROY, WM_LBUTTONUP, WM_RBUTTONUP,
-    WNDCLASSW,
-};
-#[cfg(windows)]
-use windows_core::PCWSTR;
+use parking_lot::RwLock;
 
-#[cfg(windows)]
-const WM_TRAY_ICON: u32 = WM_APP + 51;
-#[cfg(windows)]
-const CMD_SHOW: usize = 2001;
-#[cfg(windows)]
-const CMD_TOGGLE: usize = 2002;
-#[cfg(windows)]
-const CMD_QUIT: usize = 2003;
+use crate::pack::PackEntry;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
+pub struct TraySnapshot {
+    pub pack_id: String,
+    pub enabled: bool,
+    pub launch_at_startup: bool,
+    pub packs: Vec<PackEntry>,
+}
+
+#[derive(Clone, Debug)]
 pub enum TrayAction {
     Show,
     ToggleEnabled,
+    SelectPack(String),
+    ToggleStartup,
+    Support,
     Quit,
 }
 
 #[cfg(not(windows))]
-pub fn start_tray(_tx: Sender<TrayAction>) {}
+pub fn start_tray(_tx: Sender<TrayAction>, _snap: Arc<RwLock<TraySnapshot>>) {}
 
 #[cfg(windows)]
 mod win_tray {
 use super::*;
+use std::sync::OnceLock;
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Shell::{
+    NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW, Shell_NotifyIconW,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DispatchMessageW,
+    GetCursorPos, GetMessageW, IDI_APPLICATION, LoadIconW, MF_CHECKED, MF_POPUP, MF_SEPARATOR,
+    MF_STRING, MSG, PostQuitMessage, RegisterClassW, SetForegroundWindow, TPM_BOTTOMALIGN,
+    TPM_LEFTALIGN, TrackPopupMenu, TranslateMessage, WM_APP, WM_COMMAND, WM_DESTROY,
+    WM_LBUTTONUP, WM_RBUTTONUP, WNDCLASSW,
+};
+use windows_core::PCWSTR;
+
+const WM_TRAY_ICON: u32 = WM_APP + 51;
+const CMD_SHOW: usize = 2001;
+const CMD_TOGGLE: usize = 2002;
+const CMD_STARTUP: usize = 2003;
+const CMD_QUIT: usize = 2004;
+const CMD_SUPPORT: usize = 2005;
+const CMD_PACK_BASE: usize = 3000;
 
 static TRAY_TX: OnceLock<Sender<TrayAction>> = OnceLock::new();
+static TRAY_SNAP: OnceLock<Arc<RwLock<TraySnapshot>>> = OnceLock::new();
 
 fn to_wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -76,12 +87,24 @@ unsafe extern "system" fn tray_wnd_proc(
             LRESULT(0)
         }
         WM_COMMAND => {
-            match wp.0 & 0xFFFF {
+            let cmd = wp.0 & 0xFFFF;
+            match cmd {
                 CMD_SHOW => emit(TrayAction::Show),
                 CMD_TOGGLE => emit(TrayAction::ToggleEnabled),
+                CMD_STARTUP => emit(TrayAction::ToggleStartup),
+                CMD_SUPPORT => emit(TrayAction::Support),
                 CMD_QUIT => {
                     emit(TrayAction::Quit);
                     PostQuitMessage(0);
+                }
+                c if c >= CMD_PACK_BASE => {
+                    let idx = c - CMD_PACK_BASE;
+                    if let Some(snap) = TRAY_SNAP.get() {
+                        let s = snap.read();
+                        if let Some(p) = s.packs.get(idx) {
+                            emit(TrayAction::SelectPack(p.id.clone()));
+                        }
+                    }
                 }
                 _ => {}
             }
@@ -99,14 +122,44 @@ unsafe fn show_menu(hwnd: HWND) {
     let Ok(menu) = CreatePopupMenu() else {
         return;
     };
-    let add = |id: usize, label: &str| {
+    let snap = TRAY_SNAP.get().map(|s| s.read().clone());
+
+    let add = |target, flags: windows::Win32::UI::WindowsAndMessaging::MENU_ITEM_FLAGS, id: usize, label: &str| {
         let w = to_wide(label);
-        let _ = AppendMenuW(menu, MF_STRING, id, PCWSTR(w.as_ptr()));
+        let _ = AppendMenuW(target, flags, id, PCWSTR(w.as_ptr()));
     };
-    add(CMD_SHOW, "Show HyperClack");
-    add(CMD_TOGGLE, "Pause / Resume");
+
+    add(menu, MF_STRING, CMD_SHOW, "Show CLACKit");
+    let pause_lbl = if snap.as_ref().map(|s| s.enabled).unwrap_or(true) {
+        "Pause"
+    } else {
+        "Resume"
+    };
+    add(menu, MF_STRING, CMD_TOGGLE, pause_lbl);
+
+    if let Some(ref s) = snap
+        && let Ok(sub) = CreatePopupMenu()
+    {
+        for (i, p) in s.packs.iter().enumerate() {
+            let mut flags = MF_STRING;
+            if p.id == s.pack_id {
+                flags |= MF_CHECKED;
+            }
+            add(sub, flags, CMD_PACK_BASE + i, &p.name);
+        }
+        let sub_lbl = to_wide("Switches");
+        let _ = AppendMenuW(menu, MF_POPUP, sub.0 as usize, PCWSTR(sub_lbl.as_ptr()));
+    }
+
+    let mut st_flags = MF_STRING;
+    if snap.as_ref().map(|s| s.launch_at_startup).unwrap_or(false) {
+        st_flags |= MF_CHECKED;
+    }
+    add(menu, st_flags, CMD_STARTUP, "Start with Windows");
+    add(menu, MF_STRING, CMD_SUPPORT, "Buy Me a Coffee");
+
     let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-    add(CMD_QUIT, "Quit");
+    add(menu, MF_STRING, CMD_QUIT, "Quit");
 
     let mut pt = POINT::default();
     let _ = GetCursorPos(&mut pt);
@@ -115,13 +168,14 @@ unsafe fn show_menu(hwnd: HWND) {
     let _ = DestroyMenu(menu);
 }
 
-pub fn start_tray(tx: Sender<TrayAction>) {
+pub fn start_tray(tx: Sender<TrayAction>, snap: Arc<RwLock<TraySnapshot>>) {
     let _ = TRAY_TX.set(tx);
+    let _ = TRAY_SNAP.set(snap);
     let _ = std::thread::Builder::new()
         .name("hc-tray".into())
         .spawn(|| unsafe {
             let hinst = GetModuleHandleW(None).unwrap_or_default();
-            let class_name = to_wide("HyperClackTrayClass");
+            let class_name = to_wide("CLACKitTrayClass");
             let wc = WNDCLASSW {
                 lpfnWndProc: Some(tray_wnd_proc),
                 hInstance: hinst.into(),
@@ -159,7 +213,7 @@ pub fn start_tray(tx: Sender<TrayAction>) {
                 hIcon: icon,
                 ..Default::default()
             };
-            for (dst, src) in nid.szTip.iter_mut().zip("HyperClack".encode_utf16()) {
+            for (dst, src) in nid.szTip.iter_mut().zip("CLACKit".encode_utf16()) {
                 *dst = src;
             }
             let _ = Shell_NotifyIconW(NIM_ADD, &nid);

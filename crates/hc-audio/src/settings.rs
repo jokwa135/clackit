@@ -20,6 +20,136 @@ pub struct SyncedTheme {
     pub accent_text: Option<u32>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum KeyboardLayout {
+    #[default]
+    Sixty,
+    SixtyFive,
+    SeventyFive,
+    Tkl,
+    Full,
+}
+
+impl KeyboardLayout {
+    pub const ALL: &'static [Self] = &[
+        Self::Sixty,
+        Self::SixtyFive,
+        Self::SeventyFive,
+        Self::Tkl,
+        Self::Full,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Sixty => "60%",
+            Self::SixtyFive => "65%",
+            Self::SeventyFive => "75%",
+            Self::Tkl => "TKL",
+            Self::Full => "Full",
+        }
+    }
+
+    pub fn default_size(self) -> (f32, f32) {
+        match self {
+            Self::Sixty => (436.0, 386.0),
+            Self::SixtyFive => (466.0, 386.0),
+            Self::SeventyFive => (480.0, 418.0),
+            Self::Tkl => (554.0, 424.0),
+            Self::Full => (668.0, 424.0),
+        }
+    }
+
+    pub fn min_size(self) -> (f32, f32) {
+        match self {
+            Self::Sixty => (410.0, 360.0),
+            Self::SixtyFive => (436.0, 360.0),
+            Self::SeventyFive => (450.0, 390.0),
+            Self::Tkl => (510.0, 396.0),
+            Self::Full => (600.0, 396.0),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum BoardMod {
+    #[default]
+    Stock,
+    Foam,
+    Tape,
+    Hollow,
+}
+
+impl BoardMod {
+    pub const ALL: &'static [Self] = &[Self::Stock, Self::Foam, Self::Tape, Self::Hollow];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Stock => "Stock",
+            Self::Foam => "Foam",
+            Self::Tape => "Tape",
+            Self::Hollow => "Hollow",
+        }
+    }
+
+    pub fn as_u8(self) -> u8 {
+        match self {
+            Self::Stock => 0,
+            Self::Foam => 1,
+            Self::Tape => 2,
+            Self::Hollow => 3,
+        }
+    }
+
+    pub fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::Foam,
+            2 => Self::Tape,
+            3 => Self::Hollow,
+            _ => Self::Stock,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum MouseClickMode {
+    #[default]
+    Off,
+    Micro,
+    Tactile,
+    Crisp,
+}
+
+impl MouseClickMode {
+    pub const ALL: &'static [Self] = &[Self::Off, Self::Micro, Self::Tactile, Self::Crisp];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Off => "Off",
+            Self::Micro => "MX Master",
+            Self::Tactile => "Rival 3",
+            Self::Crisp => "ASUS",
+        }
+    }
+
+    pub fn as_u8(self) -> u8 {
+        match self {
+            Self::Off => 0,
+            Self::Micro => 1,
+            Self::Tactile => 2,
+            Self::Crisp => 3,
+        }
+    }
+
+    pub fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::Micro,
+            2 => Self::Tactile,
+            3 => Self::Crisp,
+            _ => Self::Off,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -35,6 +165,15 @@ pub struct Settings {
     pub pitch: f32,
     pub minimize_to_tray: bool,
     pub dark_mode: bool,
+    pub layout: KeyboardLayout,
+    pub board_mod: BoardMod,
+    pub stabilizer_pack: Option<String>,
+    pub mouse_clicks: MouseClickMode,
+    pub auto_pause_fullscreen: bool,
+    pub show_wpm: bool,
+    pub launch_at_startup: bool,
+    pub window_w: Option<f32>,
+    pub window_h: Option<f32>,
 
     #[serde(skip)]
     pub synced_font: Option<String>,
@@ -53,10 +192,85 @@ impl Default for Settings {
             pitch: 0.0,
             minimize_to_tray: true,
             dark_mode: true,
+            layout: KeyboardLayout::Sixty,
+            board_mod: BoardMod::Stock,
+            stabilizer_pack: None,
+            mouse_clicks: MouseClickMode::Off,
+            auto_pause_fullscreen: false,
+            show_wpm: true,
+            launch_at_startup: false,
+            window_w: None,
+            window_h: None,
             synced_font: None,
             synced_theme: None,
         }
     }
+}
+
+pub fn custom_packs_dir(data_dir: &Path) -> PathBuf {
+    data_dir.join("packs")
+}
+
+#[cfg(windows)]
+pub fn set_launch_at_startup(enabled: bool) -> Result<()> {
+    use windows::Win32::System::Registry::{
+        HKEY_CURRENT_USER, KEY_SET_VALUE, REG_OPTION_NON_VOLATILE, REG_SZ, RegCloseKey,
+        RegDeleteValueW, RegOpenKeyExW, RegSetValueExW,
+    };
+    use windows_core::w;
+
+    unsafe {
+        let mut hkey = Default::default();
+        let subkey = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
+        let st = RegOpenKeyExW(HKEY_CURRENT_USER, subkey, Some(0), KEY_SET_VALUE, &mut hkey);
+        if st.is_err() {
+            anyhow::bail!("RegOpenKeyExW failed: {:?}", st);
+        }
+        let val_name = w!("CLACKit");
+        let res = if enabled {
+            let exe = std::env::current_exe()?;
+            let quoted = format!("\"{}\"", exe.to_string_lossy());
+            let wide: Vec<u16> = quoted.encode_utf16().chain(std::iter::once(0)).collect();
+            let bytes = std::slice::from_raw_parts(wide.as_ptr() as *const u8, wide.len() * 2);
+            RegSetValueExW(hkey, val_name, Some(REG_OPTION_NON_VOLATILE.0), REG_SZ, Some(bytes))
+        } else {
+            RegDeleteValueW(hkey, val_name)
+        };
+        let _ = RegCloseKey(hkey);
+        if enabled && res.is_err() {
+            anyhow::bail!("RegSetValueExW failed: {:?}", res);
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+pub fn set_launch_at_startup(_enabled: bool) -> Result<()> {
+    Ok(())
+}
+
+#[cfg(windows)]
+pub fn is_launch_at_startup() -> bool {
+    use windows::Win32::System::Registry::{
+        HKEY_CURRENT_USER, KEY_QUERY_VALUE, RegCloseKey, RegOpenKeyExW, RegQueryValueExW,
+    };
+    use windows_core::w;
+
+    unsafe {
+        let mut hkey = Default::default();
+        let subkey = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
+        if RegOpenKeyExW(HKEY_CURRENT_USER, subkey, Some(0), KEY_QUERY_VALUE, &mut hkey).is_err() {
+            return false;
+        }
+        let ok = RegQueryValueExW(hkey, w!("CLACKit"), None, None, None, None).is_ok();
+        let _ = RegCloseKey(hkey);
+        ok
+    }
+}
+
+#[cfg(not(windows))]
+pub fn is_launch_at_startup() -> bool {
+    false
 }
 
 pub fn default_data_dir() -> PathBuf {
@@ -65,12 +279,12 @@ pub fn default_data_dir() -> PathBuf {
         std::env::var_os("LOCALAPPDATA")
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("."))
-            .join("hyperclack")
+            .join("clackit")
     }
     #[cfg(target_os = "macos")]
     {
         std::env::var_os("HOME")
-            .map(|h| PathBuf::from(h).join("Library").join("Application Support").join("HyperClack"))
+            .map(|h| PathBuf::from(h).join("Library").join("Application Support").join("CLACKit"))
             .unwrap_or_else(|| PathBuf::from("."))
     }
     #[cfg(all(not(windows), not(target_os = "macos")))]
@@ -79,7 +293,7 @@ pub fn default_data_dir() -> PathBuf {
             .map(PathBuf::from)
             .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
             .unwrap_or_else(|| PathBuf::from("."))
-            .join("hyperclack")
+            .join("clackit")
     }
 }
 

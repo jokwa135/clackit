@@ -1,5 +1,5 @@
 //! Cross-platform (macOS / Linux) anti-aliased `tiny-skia` + `fontdue` Canvas backend
-//! matching the exact `hc_glass::d2d` drawing API used by `hyperclack::ui`.
+//! matching the exact `hc_glass::d2d` drawing API used by `clackit::ui`.
 
 use std::collections::HashMap;
 use std::sync::OnceLock;

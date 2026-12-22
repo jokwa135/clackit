@@ -1,8 +1,8 @@
-# HyperClack
+# CLACKit
 
 [![Buy Me a Coffee](https://img.shields.io/badge/Buy_Me_a_Coffee-FFDD00?style=flat-square&logo=buymeacoffee&logoColor=black)](https://buymeacoffee.com/jokwa135)
 
-**HyperClack** is a lightweight, standalone mechanical keyboard acoustic synthesizer for **Windows**, **macOS**, and **Linux**, built in Rust with 22 embedded remastered switch packs, low-latency polyphonic audio mixing, and an animated hardware-inspired UI.
+**CLACKit** is a lightweight, standalone mechanical keyboard acoustic synthesizer for **Windows**, **macOS**, and **Linux**, built in Rust with 22 embedded remastered switch packs, low-latency polyphonic audio mixing, and an animated hardware-inspired UI.
 
 ## Features
 
@@ -17,40 +17,40 @@
 
 - **macOS (Homebrew):**
   ```bash
-  brew install --cask --no-quarantine jokwa135/tap/hyperclack
+  brew install --cask --no-quarantine jokwa135/tap/clackit
   ```
 - **Windows (Scoop):**
   ```powershell
   scoop bucket add jokwa135 https://github.com/jokwa135/scoop-bucket
-  scoop install jokwa135/hyperclack
+  scoop install jokwa135/clackit
   ```
 
 ### Direct Installers
 
-Grab the latest release from [GitHub Releases](https://github.com/jokwa135/hyperclack/releases):
+Grab the latest release from [GitHub Releases](https://github.com/jokwa135/clackit/releases):
 
-- **Windows (x64)**: Run `HyperClack-*-windows-x64-setup.exe` (or use the portable `.zip`). A ready-to-submit WinGet manifest is also in `installer/winget/jokwa135.HyperClack.yaml`.
-- **macOS (Apple Silicon & Intel Universal)**: Open `HyperClack-*-macos-universal.dmg` and drag **HyperClack** into **Applications**. On macOS Sequoia (15+), click **Done** on the Gatekeeper prompt, open **System Settings → Privacy & Security**, scroll down, and click **Open Anyway** (or install via Homebrew above). Grant Accessibility permission when prompted so global keystrokes trigger switch audio.
-- **Linux (x64)**: Install `HyperClack-*-linux-x64.deb` (`sudo apt install ./HyperClack-*-linux-x64.deb`) or extract `HyperClack-*-linux-x64.tar.gz`.
+- **Windows (x64)**: Run `CLACKit-*-windows-x64-setup.exe` (or use the portable `.zip`). A ready-to-submit WinGet manifest is also in `installer/winget/jokwa135.CLACKit.yaml`.
+- **macOS (Apple Silicon & Intel Universal)**: Open `CLACKit-*-macos-universal.dmg` and drag **CLACKit** into **Applications**. On macOS Sequoia (15+), click **Done** on the Gatekeeper prompt, open **System Settings → Privacy & Security**, scroll down, and click **Open Anyway** (or install via Homebrew above). Grant Accessibility permission when prompted so global keystrokes trigger switch audio.
+- **Linux (x64)**: Install `CLACKit-*-linux-x64.deb` (`sudo apt install ./CLACKit-*-linux-x64.deb`) or extract `CLACKit-*-linux-x64.tar.gz`.
 
 ## Building from Source
 
 ```bash
-cargo build --release -p hyperclack
+cargo build --release -p clackit
 ```
 
 ## License
 
-MIT. Switch source recordings include MIT-licensed recordings from kbsim (Thomas Lai), Mechvibes (Hải Nguyễn), and Type Joy (Web Dev Cody).
+MIT. Switch source recordings include MIT-licensed recordings from kbsim (Thomas Lai), Mechvibes (Hải Nguyễn), Type Joy (Web Dev Cody), and mouse switch recordings from Josh W. Comeau (Thockstar).
 
 ## Code Signing Policy
 
 Free code signing for Windows releases is provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
 
 - **Maintainer / Approver:** Joshua Santillan (`jokwa135`)
-- **Privacy:** HyperClack runs 100% locally and does not collect, store, or transmit any personal data, keystrokes, or telemetry over the network.
-
+- **Privacy:** CLACKit runs 100% locally and does not collect, store, or transmit any personal data, keystrokes, or telemetry over the network.
 
 ## Support
 
-HyperClack is free and open-source. If it helped you out, you can support development on [Buy Me a Coffee](https://buymeacoffee.com/jokwa135).
+CLACKit is free and open-source. If it helped you out, you can support development on [Buy Me a Coffee](https://buymeacoffee.com/jokwa135).
+

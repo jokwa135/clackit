@@ -1,9 +1,9 @@
-//! Optional live integration bridge to HyperIsle (Dynamic Island companion).
+//! Optional live integration bridge to ISLEit (Dynamic Island companion).
 //!
-//! Discovers HyperIsle's loopback JSON-RPC 2.0 server (`rpc.json`) if running, registers
-//! HyperClack as a live plugin card, updates the card on switch/volume/power changes,
+//! Discovers ISLEit's loopback JSON-RPC 2.0 server (`rpc.json`) if running, registers
+//! CLACKit as a live plugin card, updates the card on switch/volume/power changes,
 //! fires ephemeral Dynamic Island toasts on switch or power toggles, and removes the card on exit.
-//! Silently no-ops with zero overhead when HyperIsle is not installed or not running.
+//! Silently no-ops with zero overhead when ISLEit is not installed or not running.
 
 use std::io::Write;
 use std::net::{SocketAddr, TcpStream};
@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 
 fn candidate_rpc_files() -> Vec<PathBuf> {
     let mut out = Vec::new();
-    if let Ok(custom) = std::env::var("HYPERISLE_DATA_DIR") {
+    if let Ok(custom) = std::env::var("ISLEIT_DATA_DIR") {
         let t = custom.trim();
         if !t.is_empty() {
             out.push(PathBuf::from(t).join("rpc.json"));
@@ -23,8 +23,8 @@ fn candidate_rpc_files() -> Vec<PathBuf> {
     #[cfg(windows)]
     if let Some(local) = std::env::var_os("LOCALAPPDATA") {
         let base = PathBuf::from(local);
-        out.push(base.join("hyperisle").join("rpc.json"));
-        out.push(base.join("rustyfiles").join("hyperisle").join("rpc.json"));
+        out.push(base.join("isleit").join("rpc.json"));
+        out.push(base.join("rustyfiles").join("isleit").join("rpc.json"));
     }
     #[cfg(target_os = "macos")]
     if let Some(home) = std::env::var_os("HOME") {
@@ -32,14 +32,14 @@ fn candidate_rpc_files() -> Vec<PathBuf> {
             PathBuf::from(home)
                 .join("Library")
                 .join("Application Support")
-                .join("hyperisle")
+                .join("isleit")
                 .join("rpc.json"),
         );
     }
     out
 }
 
-fn find_hyperisle_rpc() -> Option<(u16, String)> {
+fn find_isleit_rpc() -> Option<(u16, String)> {
     for path in candidate_rpc_files() {
         let Ok(bytes) = std::fs::read(&path) else {
             continue;
@@ -114,8 +114,8 @@ fn widget_payload(
         format!("{category} · Muted")
     };
     json!({
-        "id": "hyperclack",
-        "title": "HyperClack",
+        "id": "clackit",
+        "title": "CLACKit",
         "value": pack_name,
         "sub": sub,
         "badge": if enabled { "ON" } else { "OFF" },
@@ -126,7 +126,7 @@ fn widget_payload(
     })
 }
 
-/// Registers HyperClack in HyperIsle's Plugins tab and pushes its initial live dashboard card.
+/// Registers CLACKit in ISLEit's Plugins tab and pushes its initial live dashboard card.
 pub fn register_and_push(
     pack_name: &'static str,
     category: &'static str,
@@ -137,29 +137,29 @@ pub fn register_and_push(
     let accent = rgba_to_hex(stem_rgba);
     let cmd = current_exe_cmd();
     std::thread::spawn(move || {
-        let Some((port, token)) = find_hyperisle_rpc() else {
+        let Some((port, token)) = find_isleit_rpc() else {
             return;
         };
         let _ = send_rpc_sync(
             port,
             &token,
-            "hyperisle.registerPlugin",
+            "isleit.registerPlugin",
             json!({
-                "id": "hyperclack",
-                "name": "HyperClack",
+                "id": "clackit",
+                "name": "CLACKit",
                 "description": "Mechanical keyboard acoustic synthesizer",
                 "command": cmd,
                 "accent": accent,
-                "source": "hyperclack",
+                "source": "clackit",
                 "enabled": enabled,
             }),
         );
         let payload = widget_payload(pack_name, category, enabled, volume, &accent, &cmd);
-        let _ = send_rpc_sync(port, &token, "hyperisle.pushWidget", payload);
+        let _ = send_rpc_sync(port, &token, "isleit.pushWidget", payload);
     });
 }
 
-/// Pushes an updated live HyperClack card (and optional Dynamic Island toast) to HyperIsle.
+/// Pushes an updated live CLACKit card (and optional Dynamic Island toast) to ISLEit.
 pub fn push_state(
     pack_name: &'static str,
     category: &'static str,
@@ -171,20 +171,20 @@ pub fn push_state(
     let accent = rgba_to_hex(stem_rgba);
     let cmd = current_exe_cmd();
     std::thread::spawn(move || {
-        let Some((port, token)) = find_hyperisle_rpc() else {
+        let Some((port, token)) = find_isleit_rpc() else {
             return;
         };
         let payload = widget_payload(pack_name, category, enabled, volume, &accent, &cmd);
-        if !send_rpc_sync(port, &token, "hyperisle.pushWidget", payload) {
+        if !send_rpc_sync(port, &token, "isleit.pushWidget", payload) {
             return;
         }
         if let Some(msg) = toast_value {
             let _ = send_rpc_sync(
                 port,
                 &token,
-                "hyperisle.toast",
+                "isleit.toast",
                 json!({
-                    "title": "HyperClack",
+                    "title": "CLACKit",
                     "value": msg,
                     "accent": accent,
                     "duration_ms": 1800,
@@ -194,15 +194,15 @@ pub fn push_state(
     });
 }
 
-/// Removes HyperClack's live dashboard card from HyperIsle on clean exit.
+/// Removes CLACKit's live dashboard card from ISLEit on clean exit.
 pub fn remove_widget() {
-    let Some((port, token)) = find_hyperisle_rpc() else {
+    let Some((port, token)) = find_isleit_rpc() else {
         return;
     };
     let _ = send_rpc_sync(
         port,
         &token,
-        "hyperisle.removeWidget",
-        json!({ "id": "hyperclack" }),
+        "isleit.removeWidget",
+        json!({ "id": "clackit" }),
     );
 }

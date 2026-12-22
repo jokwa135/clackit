@@ -1,4 +1,4 @@
-//! HyperClack Pack (`.hcp`) binary container loader and built-in catalog.
+//! CLACKit Pack (`.hcp`) binary container loader and built-in catalog.
 
 use std::collections::HashMap;
 use std::io::Cursor;
@@ -21,10 +21,17 @@ pub enum SwitchCategory {
     Tactile,
     Clicky,
     Topre,
+    Custom,
 }
 
 impl SwitchCategory {
-    pub const ALL: &'static [Self] = &[Self::Linear, Self::Tactile, Self::Clicky, Self::Topre];
+    pub const ALL: &'static [Self] = &[
+        Self::Linear,
+        Self::Tactile,
+        Self::Clicky,
+        Self::Topre,
+        Self::Custom,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -32,8 +39,37 @@ impl SwitchCategory {
             Self::Tactile => "Tactile",
             Self::Clicky => "Clicky",
             Self::Topre => "Topre",
+            Self::Custom => "Custom",
         }
     }
+}
+
+#[derive(Clone, Debug)]
+pub struct PackEntry {
+    pub id: String,
+    pub name: String,
+    pub category: SwitchCategory,
+    pub stem_rgba: u32,
+    pub is_custom: bool,
+}
+
+impl From<&PackMeta> for PackEntry {
+    fn from(m: &PackMeta) -> Self {
+        Self {
+            id: m.id.to_string(),
+            name: m.name.to_string(),
+            category: m.category,
+            stem_rgba: m.stem_rgba,
+            is_custom: false,
+        }
+    }
+}
+
+pub fn is_stabilizer_key(code: &str) -> bool {
+    matches!(
+        code,
+        "Space" | "Enter" | "NumpadEnter" | "Backspace" | "ShiftLeft" | "ShiftRight"
+    )
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -164,7 +200,7 @@ pub fn load_pack(id: &str) -> Result<Arc<LoadedPack>> {
     let header: HcpHeader = serde_json::from_slice(&bytes[12..12 + header_len])?;
     let flac_slice = bytes[12 + header_len..].to_vec();
 
-    let (sample_rate, channels, pcm) = decode_flac(flac_slice)?;
+    let (sample_rate, channels, pcm) = decode_audio_bytes(&flac_slice, Some("flac"))?;
     Ok(Arc::new(LoadedPack {
         id: header.id,
         name: header.name,
@@ -175,10 +211,13 @@ pub fn load_pack(id: &str) -> Result<Arc<LoadedPack>> {
     }))
 }
 
-fn decode_flac(flac_bytes: Vec<u8>) -> Result<(u32, usize, Vec<f32>)> {
-    let mss = MediaSourceStream::new(Box::new(Cursor::new(flac_bytes)), Default::default());
+pub fn decode_audio_bytes(bytes: &[u8], ext_hint: Option<&str>) -> Result<(u32, usize, Vec<f32>)> {
+    let owned = bytes.to_vec();
+    let mss = MediaSourceStream::new(Box::new(Cursor::new(owned)), Default::default());
     let mut hint = Hint::new();
-    hint.with_extension("flac");
+    if let Some(ext) = ext_hint {
+        hint.with_extension(ext);
+    }
     let probed = symphonia::default::get_probe()
         .format(
             &hint,
@@ -186,16 +225,16 @@ fn decode_flac(flac_bytes: Vec<u8>) -> Result<(u32, usize, Vec<f32>)> {
             &FormatOptions::default(),
             &MetadataOptions::default(),
         )
-        .context("probe flac")?;
+        .context("probe audio")?;
     let mut format = probed.format;
-    let track = format.default_track().context("no audio track in .hcp")?;
+    let track = format.default_track().context("no audio track")?;
     let sample_rate = track.codec_params.sample_rate.unwrap_or(44100);
     let channels = track.codec_params.channels.map(|c| c.count()).unwrap_or(1);
     let track_id = track.id;
 
     let mut decoder = symphonia::default::get_codecs()
         .make(&track.codec_params, &DecoderOptions::default())
-        .context("make flac decoder")?;
+        .context("make audio decoder")?;
     let mut samples = Vec::new();
     let mut sample_buf: Option<SampleBuffer<f32>> = None;
 
@@ -254,6 +293,10 @@ pub fn key_pan_position(code: &str) -> f32 {
         "Comma" => 0.4,
         "Period" => 0.6,
         "Space" => 0.0,
+        "Insert" | "Delete" | "ArrowLeft" | "PrintScreen" => 0.78,
+        "Home" | "End" | "ArrowUp" | "ArrowDown" | "ScrollLock" => 0.86,
+        "PageUp" | "PageDown" | "ArrowRight" | "Pause" => 0.92,
+        c if c.starts_with("Numpad") => 1.0,
         _ => {
             const ROWS: &[(&str, &str)] = &[
                 ("Digit", "1234567890"),

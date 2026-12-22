@@ -18,6 +18,9 @@ jobs:
   build-windows:
     name: Windows x64 (Setup + Portable)
     runs-on: windows-latest
+    env:
+      SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+      SIGNPATH_ORGANIZATION_ID: ${{ secrets.SIGNPATH_ORGANIZATION_ID }}
     steps:
       - uses: actions/checkout@v4
 
@@ -34,7 +37,7 @@ jobs:
           echo "version=$v" >> $env:GITHUB_OUTPUT
 
       - name: Build release binary
-        run: cargo build --release -p hyperclack
+        run: cargo build --release -p clackit
 
       - name: Run audio pack verification tests
         run: cargo test --release -p hc-audio
@@ -44,26 +47,26 @@ jobs:
         run: |
           $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
           if (-not (Test-Path $iscc)) { $iscc = (Get-Command iscc).Source }
-          & $iscc "/DAppVersion=${{ steps.ver.outputs.version }}" "installer\windows\hyperclack.iss"
+          & $iscc "/DAppVersion=${{ steps.ver.outputs.version }}" "installer\windows\clackit.iss"
 
       - name: Build Windows Portable Zip
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path dist | Out-Null
-          $zip = "dist\HyperClack-${{ steps.ver.outputs.version }}-windows-x64-portable.zip"
-          Compress-Archive -Path "target\release\hyperclack.exe", "LICENSE" -DestinationPath $zip -Force
+          $zip = "dist\CLACKit-${{ steps.ver.outputs.version }}-windows-x64-portable.zip"
+          Compress-Archive -Path "target\release\clackit.exe", "LICENSE" -DestinationPath $zip -Force
 
       - name: Sign Windows Installer (SignPath)
-        if: ${{ secrets.SIGNPATH_API_TOKEN != '' }}
+        if: env.SIGNPATH_API_TOKEN != '' && env.SIGNPATH_ORGANIZATION_ID != ''
         uses: signpath/github-action-submit-signing-request@v1
         with:
           api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
           organization-id: ${{ secrets.SIGNPATH_ORGANIZATION_ID }}
-          project-slug: hyperclack
+          project-slug: clackit
           signing-policy-slug: release-signing
           github-artifact-id: ${{ steps.ver.outputs.version }}
-          input-artifact-path: dist\HyperClack-${{ steps.ver.outputs.version }}-windows-x64-setup.exe
-          output-artifact-path: dist\HyperClack-${{ steps.ver.outputs.version }}-windows-x64-setup.exe
+          input-artifact-path: dist\CLACKit-${{ steps.ver.outputs.version }}-windows-x64-setup.exe
+          output-artifact-path: dist\CLACKit-${{ steps.ver.outputs.version }}-windows-x64-setup.exe
           wait-for-completion: true
           wait-for-completion-timeout-in-seconds: 300
 
@@ -92,18 +95,18 @@ jobs:
 
       - name: Build arm64 & x86_64 release binaries
         run: |
-          cargo build --release -p hyperclack --target aarch64-apple-darwin
-          cargo build --release -p hyperclack --target x86_64-apple-darwin
+          cargo build --release -p clackit --target aarch64-apple-darwin
+          cargo build --release -p clackit --target x86_64-apple-darwin
           mkdir -p target/universal
           lipo -create \
-            target/aarch64-apple-darwin/release/hyperclack \
-            target/x86_64-apple-darwin/release/hyperclack \
-            -output target/universal/hyperclack
+            target/aarch64-apple-darwin/release/clackit \
+            target/x86_64-apple-darwin/release/clackit \
+            -output target/universal/clackit
 
       - name: Package macOS Universal DMG Installer
         run: |
           chmod +x installer/macos/build_dmg.sh
-          ./installer/macos/build_dmg.sh "${{ steps.ver.outputs.version }}" target/universal/hyperclack dist universal
+          ./installer/macos/build_dmg.sh "${{ steps.ver.outputs.version }}" target/universal/clackit dist universal
 
       - uses: actions/upload-artifact@v4
         with:
@@ -132,12 +135,12 @@ jobs:
           echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
 
       - name: Build release binary
-        run: cargo build --release -p hyperclack
+        run: cargo build --release -p clackit
 
       - name: Package Linux DEB & Tarball
         run: |
           chmod +x installer/linux/build_deb.sh
-          ./installer/linux/build_deb.sh "${{ steps.ver.outputs.version }}" target/release/hyperclack dist amd64
+          ./installer/linux/build_deb.sh "${{ steps.ver.outputs.version }}" target/release/clackit dist amd64
 
       - uses: actions/upload-artifact@v4
         with:
@@ -164,7 +167,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
-          name: HyperClack ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+          name: CLACKit ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
           draft: false
           prerelease: false
           generate_release_notes: true

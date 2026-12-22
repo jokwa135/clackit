@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-VERSION="${1:-1.0.1}"
-BINARY_PATH="${2:-target/release/hyperclack}"
+VERSION="${1:-1.1.0}"
+BINARY_PATH="${2:-target/release/clackit}"
 OUT_DIR="${3:-dist}"
 ARCH_LABEL="${4:-universal}"
 
-APP_NAME="HyperClack"
-BUNDLE_ID="com.jokwa135.hyperclack"
+APP_NAME="CLACKit"
+BUNDLE_ID="com.jokwa135.clackit"
 STAGE_DIR="$(mktemp -d)"
 APP_DIR="${STAGE_DIR}/${APP_NAME}.app"
 DMG_PATH="${OUT_DIR}/${APP_NAME}-${VERSION}-macos-${ARCH_LABEL}.dmg"
@@ -16,13 +16,13 @@ mkdir -p "${OUT_DIR}"
 mkdir -p "${APP_DIR}/Contents/MacOS"
 mkdir -p "${APP_DIR}/Contents/Resources"
 
-cp "${BINARY_PATH}" "${APP_DIR}/Contents/MacOS/hyperclack"
-chmod +x "${APP_DIR}/Contents/MacOS/hyperclack"
+cp "${BINARY_PATH}" "${APP_DIR}/Contents/MacOS/clackit"
+chmod +x "${APP_DIR}/Contents/MacOS/clackit"
 
 # Build multi-resolution macOS .icns icon from 512x512 PNG
-ICON_SRC="crates/hyperclack/assets/hyperclack-512.png"
+ICON_SRC="crates/clackit/assets/clackit-512.png"
 if [[ -f "${ICON_SRC}" ]]; then
-  ICONSET="${STAGE_DIR}/HyperClack.iconset"
+  ICONSET="${STAGE_DIR}/CLACKit.iconset"
   mkdir -p "${ICONSET}"
   for sz in 16 32 128 256 512; do
     sips -z "${sz}" "${sz}" "${ICON_SRC}" --out "${ICONSET}/icon_${sz}x${sz}.png" >/dev/null
@@ -31,7 +31,7 @@ if [[ -f "${ICON_SRC}" ]]; then
       sips -z "${dbl}" "${dbl}" "${ICON_SRC}" --out "${ICONSET}/icon_${sz}x${sz}@2x.png" >/dev/null
     fi
   done
-  iconutil -c icns "${ICONSET}" -o "${APP_DIR}/Contents/Resources/HyperClack.icns"
+  iconutil -c icns "${ICONSET}" -o "${APP_DIR}/Contents/Resources/CLACKit.icns"
 fi
 
 cat > "${APP_DIR}/Contents/Info.plist" <<EOF
@@ -42,9 +42,9 @@ cat > "${APP_DIR}/Contents/Info.plist" <<EOF
   <key>CFBundleDevelopmentRegion</key>
   <string>en</string>
   <key>CFBundleExecutable</key>
-  <string>hyperclack</string>
+  <string>clackit</string>
   <key>CFBundleIconFile</key>
-  <string>HyperClack</string>
+  <string>CLACKit</string>
   <key>CFBundleIdentifier</key>
   <string>${BUNDLE_ID}</string>
   <key>CFBundleInfoDictionaryVersion</key>
