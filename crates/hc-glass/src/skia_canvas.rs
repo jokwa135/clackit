@@ -162,10 +162,6 @@ pub struct Canvas<'a> {
 impl<'a> Canvas<'a> {
     pub fn set_font(&mut self, _family: &str) {}
 
-    fn current_clip(&self) -> Option<&Mask> {
-        self.clips.last()
-    }
-
     pub fn push_clip_round_rect(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32) {
         let pw = self.pixmap.width();
         let ph = self.pixmap.height();
@@ -214,14 +210,14 @@ impl<'a> Canvas<'a> {
         }
         if let Some(rect) = Rect::from_xywh(x, y, w, h) {
             let paint = Self::paint_color(color);
-            self.pixmap.fill_rect(rect, &paint, self.transform, self.current_clip());
+            self.pixmap.fill_rect(rect, &paint, self.transform, self.clips.last());
         }
     }
 
     pub fn fill_round_rect(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, color: Color) {
         if let Some(path) = round_rect_path(x, y, w, h, r) {
             let paint = Self::paint_color(color);
-            self.pixmap.fill_path(&path, &paint, FillRule::Winding, self.transform, self.current_clip());
+            self.pixmap.fill_path(&path, &paint, FillRule::Winding, self.transform, self.clips.last());
         }
     }
 
@@ -238,7 +234,7 @@ impl<'a> Canvas<'a> {
         if let Some(path) = round_rect_path(x, y, w, h, r) {
             let paint = Self::paint_color(color);
             let stroke = Stroke { width, ..Stroke::default() };
-            self.pixmap.stroke_path(&path, &paint, &stroke, self.transform, self.current_clip());
+            self.pixmap.stroke_path(&path, &paint, &stroke, self.transform, self.clips.last());
         }
     }
 
@@ -248,7 +244,7 @@ impl<'a> Canvas<'a> {
         }
         if let Some(path) = PathBuilder::from_circle(cx, cy, r) {
             let paint = Self::paint_color(color);
-            self.pixmap.fill_path(&path, &paint, FillRule::Winding, self.transform, self.current_clip());
+            self.pixmap.fill_path(&path, &paint, FillRule::Winding, self.transform, self.clips.last());
         }
     }
 
@@ -259,7 +255,7 @@ impl<'a> Canvas<'a> {
         if let Some(path) = PathBuilder::from_circle(cx, cy, r) {
             let paint = Self::paint_color(color);
             let stroke = Stroke { width, ..Stroke::default() };
-            self.pixmap.stroke_path(&path, &paint, &stroke, self.transform, self.current_clip());
+            self.pixmap.stroke_path(&path, &paint, &stroke, self.transform, self.clips.last());
         }
     }
 
@@ -296,7 +292,7 @@ impl<'a> Canvas<'a> {
                 line_cap: LineCap::Round,
                 ..Stroke::default()
             };
-            self.pixmap.stroke_path(&path, &paint, &stroke, self.transform, self.current_clip());
+            self.pixmap.stroke_path(&path, &paint, &stroke, self.transform, self.clips.last());
         }
     }
 
@@ -319,7 +315,7 @@ impl<'a> Canvas<'a> {
                 line_cap: LineCap::Round,
                 ..Stroke::default()
             };
-            self.pixmap.stroke_path(&path, &paint, &stroke, self.transform, self.current_clip());
+            self.pixmap.stroke_path(&path, &paint, &stroke, self.transform, self.clips.last());
         }
     }
 
@@ -337,7 +333,7 @@ impl<'a> Canvas<'a> {
         pb.close();
         if let Some(path) = pb.finish() {
             let paint = Self::paint_color(color);
-            self.pixmap.fill_path(&path, &paint, FillRule::Winding, self.transform, self.current_clip());
+            self.pixmap.fill_path(&path, &paint, FillRule::Winding, self.transform, self.clips.last());
         }
     }
 
@@ -484,7 +480,7 @@ impl<'a> Canvas<'a> {
             quality: tiny_skia::FilterQuality::Bilinear,
             ..PixmapPaint::default()
         };
-        self.pixmap.draw_pixmap(0, 0, pm.as_ref(), &paint, t, self.current_clip());
+        self.pixmap.draw_pixmap(0, 0, pm.as_ref(), &paint, t, self.clips.last());
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -530,7 +526,7 @@ impl<'a> Canvas<'a> {
             quality: tiny_skia::FilterQuality::Bilinear,
             ..PixmapPaint::default()
         };
-        self.pixmap.draw_pixmap(0, 0, pm.as_ref(), &paint, t, self.current_clip());
+        self.pixmap.draw_pixmap(0, 0, pm.as_ref(), &paint, t, self.clips.last());
     }
 }
 
