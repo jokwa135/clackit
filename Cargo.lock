@@ -855,7 +855,7 @@ checksum = "735eaa21a6a5ffb2e84362faaeb90c05ba8e19797ca30428478cb6ea3a4921bc"
 
 [[package]]
 name = "hc-audio"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "anyhow",
  "cpal",
@@ -873,7 +873,7 @@ dependencies = [
 
 [[package]]
 name = "hc-glass"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "anyhow",
  "crossbeam-channel",
@@ -895,7 +895,7 @@ checksum = "e17592d60ebacc7d5e169f4663c5f84f9161cc90328abcfe8456f41e4dfcb284"
 
 [[package]]
 name = "hyperclack"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "anyhow",
  "crossbeam-channel",

@@ -253,7 +253,15 @@ impl MacApp {
                     IpcCommand::SetVolume(v) => self.set_knob_frac(SliderId::Volume, v),
                     IpcCommand::SetStereo(v) => self.set_knob_frac(SliderId::Stereo, v),
                     IpcCommand::PlayDemo => self.start_demo(),
-                    IpcCommand::Quit => event_loop.exit(),
+                    IpcCommand::SyncGlass { dark, .. } => {
+                        if let Some(d) = dark {
+                            self.settings.write().dark_mode = d;
+                        }
+                    }
+                    IpcCommand::Quit => {
+                        hc_audio::hyperisle::remove_widget();
+                        event_loop.exit();
+                    }
                 },
             }
         }

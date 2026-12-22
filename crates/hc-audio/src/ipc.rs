@@ -21,6 +21,13 @@ pub enum IpcCommand {
     SetVolume(f32),
     SetStereo(f32),
     PlayDemo,
+    SyncGlass {
+        frost: Option<f32>,
+        tint: Option<f32>,
+        refraction: Option<f32>,
+        saturation: Option<f32>,
+        dark: Option<bool>,
+    },
     Quit,
 }
 
@@ -168,6 +175,16 @@ where
         }
         "hyperclack.play_demo" => {
             on_cmd(IpcCommand::PlayDemo);
+            json!({"ok": true})
+        }
+        "hyperclack.syncGlass" => {
+            on_cmd(IpcCommand::SyncGlass {
+                frost: params.get("frost").and_then(Value::as_f64).map(|v| v as f32),
+                tint: params.get("tint").and_then(Value::as_f64).map(|v| v as f32),
+                refraction: params.get("refraction").and_then(Value::as_f64).map(|v| v as f32),
+                saturation: params.get("saturation").and_then(Value::as_f64).map(|v| v as f32),
+                dark: params.get("dark").and_then(Value::as_bool),
+            });
             json!({"ok": true})
         }
         "hyperclack.quit" => {

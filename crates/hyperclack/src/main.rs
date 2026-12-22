@@ -154,6 +154,19 @@ impl AppState {
         let _ = snap.save(&self.data_dir);
     }
 
+    fn push_hyperisle(&self, toast: Option<String>) {
+        let s = self.settings.read();
+        let meta = find_meta(&s.pack_id).unwrap_or(&PACKS[0]);
+        hc_audio::hyperisle::push_state(
+            meta.name,
+            meta.category.label(),
+            s.enabled,
+            s.volume,
+            meta.stem_rgba,
+            toast,
+        );
+    }
+
     fn toggle_enabled(&mut self) {
         let next = {
             let mut s = self.settings.write();
@@ -163,6 +176,13 @@ impl AppState {
         self.engine.set_enabled(next);
         self.motion.set_power(next);
         self.save_settings();
+        let meta = find_meta(&self.settings.read().pack_id).unwrap_or(&PACKS[0]);
+        let msg = if next {
+            format!("{} · ON", meta.name)
+        } else {
+            "Muted".to_string()
+        };
+        self.push_hyperisle(Some(msg));
     }
 
     fn set_enabled(&mut self, enabled: bool) {
@@ -170,6 +190,7 @@ impl AppState {
         self.engine.set_enabled(enabled);
         self.motion.set_power(enabled);
         self.save_settings();
+        self.push_hyperisle(None);
     }
 
     fn select_pack(&mut self, id: &str, audition: bool) {
@@ -178,6 +199,7 @@ impl AppState {
             self.save_settings();
             if let Some(meta) = find_meta(id) {
                 self.motion.set_stem_target(Color::from_rgba_u32(meta.stem_rgba));
+                self.push_hyperisle(Some(meta.name.to_string()));
             }
             if audition {
                 self.motion.on_key("Space", true, Some((0.5, 0.86)));
@@ -286,6 +308,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                         if app.settings.read().minimize_to_tray {
                             app.hide_window();
                         } else {
+                            hc_audio::hyperisle::remove_widget();
                             app.quit = true;
                         }
                     }
@@ -368,8 +391,13 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
         WM_LBUTTONUP => {
             with_app(|app| {
                 app.ui.pressed_btn = None;
-                if app.dragging_window.take().is_some() || app.dragging_knob.take().is_some() {
+                let was_drag_win = app.dragging_window.take().is_some();
+                let dragged_knob = app.dragging_knob.take();
+                if was_drag_win || dragged_knob.is_some() {
                     let _ = ReleaseCapture();
+                }
+                if matches!(dragged_knob, Some((SliderId::Volume, _, _, _))) {
+                    app.push_hyperisle(None);
                 }
                 if let Some((code, nx, ny)) = app.pressed_key.take() {
                     app.motion.on_key(code, false, Some((nx, ny)));
@@ -387,6 +415,9 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                 } else if let HitTarget::Slider(id) = app.ui.hit_test(app.ui.hover_x, app.ui.hover_y) {
                     let cur = app.knob_frac(id);
                     app.set_knob_frac(id, cur + delta * 0.05);
+                    if id == SliderId::Volume {
+                        app.push_hyperisle(None);
+                    }
                 }
             });
             LRESULT(0)
@@ -613,7 +644,20 @@ pub fn run() {
         });
     });
 
-    let look = LookParams::default();
+    // Register with HyperIsle Dynamic Island companion if running
+    with_app(|app| {
+        let s = app.settings.read();
+        let meta = find_meta(&s.pack_id).unwrap_or(&PACKS[0]);
+        hc_audio::hyperisle::register_and_push(
+            meta.name,
+            meta.category.label(),
+            s.enabled,
+            s.volume,
+            meta.stem_rgba,
+        );
+    });
+
+    let mut look = LookParams::default();
     let mut last_frame = Instant::now();
     let mut last_capture = Instant::now() - Duration::from_secs(1);
 
@@ -659,7 +703,31 @@ pub fn run() {
                         app.set_knob_frac(SliderId::Stereo, v);
                     }
                     AppEvent::Ipc(IpcCommand::PlayDemo) => app.start_demo(),
+                    AppEvent::Ipc(IpcCommand::SyncGlass {
+                        frost,
+                        tint,
+                        refraction,
+                        saturation,
+                        dark,
+                    }) => {
+                        if let Some(v) = frost {
+                            look.frost = v.clamp(0.0, 1.0);
+                        }
+                        if let Some(v) = tint {
+                            look.tint = v.clamp(0.0, 1.0);
+                        }
+                        if let Some(v) = refraction {
+                            look.refraction = v.clamp(0.0, 1.0);
+                        }
+                        if let Some(v) = saturation {
+                            look.saturation = v.clamp(0.0, 1.0);
+                        }
+                        if let Some(d) = dark {
+                            app.settings.write().dark_mode = d;
+                        }
+                    }
                     AppEvent::Tray(TrayAction::Quit) | AppEvent::Ipc(IpcCommand::Quit) => {
+                        hc_audio::hyperisle::remove_widget();
                         app.quit = true;
                     }
                 }
