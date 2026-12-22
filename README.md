@@ -1,5 +1,7 @@
 # HyperClack
 
+[![Buy Me a Coffee](https://img.shields.io/badge/Buy_Me_a_Coffee-FFDD00?style=flat-square&logo=buymeacoffee&logoColor=black)](https://buymeacoffee.com/jokwa135)
+
 **HyperClack** is a lightweight, standalone mechanical keyboard acoustic synthesizer for **Windows**, **macOS**, and **Linux**, built in Rust with 22 embedded remastered switch packs, low-latency polyphonic audio mixing, and an animated hardware-inspired UI.
 
 ## Features
@@ -48,3 +50,7 @@ Free code signing for Windows releases is provided by [SignPath.io](https://sign
 - **Maintainer / Approver:** Joshua Santillan (`jokwa135`)
 - **Privacy:** HyperClack runs 100% locally and does not collect, store, or transmit any personal data, keystrokes, or telemetry over the network.
 
+
+## Support
+
+HyperClack is free and open-source. If it helped you out, you can support development on [Buy Me a Coffee](https://buymeacoffee.com/jokwa135).
