@@ -11,10 +11,24 @@
 
 ## Download & Install
 
+### Package Managers (Recommended)
+
+- **macOS (Homebrew):**
+  ```bash
+  brew install --cask --no-quarantine jokwa135/tap/hyperclack
+  ```
+- **Windows (Scoop):**
+  ```powershell
+  scoop bucket add jokwa135 https://github.com/jokwa135/scoop-bucket
+  scoop install jokwa135/hyperclack
+  ```
+
+### Direct Installers
+
 Grab the latest release from [GitHub Releases](https://github.com/jokwa135/hyperclack/releases):
 
-- **Windows (x64)**: Run `HyperClack-*-windows-x64-setup.exe` (or use the portable `.zip`).
-- **macOS (Apple Silicon & Intel Universal)**: Open `HyperClack-*-macos-universal.dmg` and drag **HyperClack** into **Applications**. Grant Accessibility permission when prompted so global keystrokes trigger switch audio.
+- **Windows (x64)**: Run `HyperClack-*-windows-x64-setup.exe` (or use the portable `.zip`). A ready-to-submit WinGet manifest is also in `installer/winget/jokwa135.HyperClack.yaml`.
+- **macOS (Apple Silicon & Intel Universal)**: Open `HyperClack-*-macos-universal.dmg` and drag **HyperClack** into **Applications**. On macOS Sequoia (15+), click **Done** on the Gatekeeper prompt, open **System Settings → Privacy & Security**, scroll down, and click **Open Anyway** (or install via Homebrew above). Grant Accessibility permission when prompted so global keystrokes trigger switch audio.
 - **Linux (x64)**: Install `HyperClack-*-linux-x64.deb` (`sudo apt install ./HyperClack-*-linux-x64.deb`) or extract `HyperClack-*-linux-x64.tar.gz`.
 
 ## Building from Source
