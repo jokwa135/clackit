@@ -40,3 +40,11 @@ cargo build --release -p hyperclack
 ## License
 
 MIT. Switch source recordings include MIT-licensed recordings from kbsim (Thomas Lai), Mechvibes (Hải Nguyễn), and Type Joy (Web Dev Cody).
+
+## Code Signing Policy
+
+Free code signing for Windows releases is provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
+
+- **Maintainer / Approver:** Joshua Santillan (`jokwa135`)
+- **Privacy:** HyperClack runs 100% locally and does not collect, store, or transmit any personal data, keystrokes, or telemetry over the network.
+
