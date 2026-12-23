@@ -56,6 +56,15 @@ jobs:
           $zip = "dist\CLACKit-${{ steps.ver.outputs.version }}-windows-x64-portable.zip"
           Compress-Archive -Path "target\release\clackit.exe", "LICENSE" -DestinationPath $zip -Force
 
+      - name: Upload unsigned Windows installer for SignPath
+        if: env.SIGNPATH_API_TOKEN != '' && env.SIGNPATH_ORGANIZATION_ID != ''
+        id: unsigned-installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: clackit-unsigned-setup
+          path: dist\CLACKit-${{ steps.ver.outputs.version }}-windows-x64-setup.exe
+          retention-days: 1
+
       - name: Sign Windows Installer (SignPath)
         if: env.SIGNPATH_API_TOKEN != '' && env.SIGNPATH_ORGANIZATION_ID != ''
         uses: signpath/github-action-submit-signing-request@v1
@@ -64,11 +73,18 @@ jobs:
           organization-id: ${{ secrets.SIGNPATH_ORGANIZATION_ID }}
           project-slug: clackit
           signing-policy-slug: release-signing
-          github-artifact-id: ${{ steps.ver.outputs.version }}
-          input-artifact-path: dist\CLACKit-${{ steps.ver.outputs.version }}-windows-x64-setup.exe
-          output-artifact-path: dist\CLACKit-${{ steps.ver.outputs.version }}-windows-x64-setup.exe
+          github-artifact-id: ${{ steps.unsigned-installer.outputs.artifact-id }}
+          output-artifact-directory: dist-signed
           wait-for-completion: true
           wait-for-completion-timeout-in-seconds: 300
+
+      - name: Replace installer with signed artifact
+        if: env.SIGNPATH_API_TOKEN != '' && env.SIGNPATH_ORGANIZATION_ID != ''
+        shell: pwsh
+        run: |
+          $signed = Get-ChildItem dist-signed -Recurse -Filter "*.exe" | Select-Object -First 1
+          if (-not $signed) { throw "SignPath signed .exe not found in dist-signed" }
+          Copy-Item $signed.FullName "dist\CLACKit-${{ steps.ver.outputs.version }}-windows-x64-setup.exe" -Force
 
       - uses: actions/upload-artifact@v4
         with:
