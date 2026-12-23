@@ -117,7 +117,7 @@ thread_local! {
 }
 
 fn with_app<R>(f: impl FnOnce(&mut AppState) -> R) -> Option<R> {
-    APP.with(|cell| cell.borrow_mut().as_mut().map(f))
+    APP.with(|cell| cell.try_borrow_mut().ok()?.as_mut().map(f))
 }
 
 fn parse_data_dir(args: &[String]) -> PathBuf {
@@ -412,17 +412,8 @@ impl AppState {
     fn open_packs_folder(&mut self) {
         let dir = custom_packs_dir(&self.data_dir);
         let _ = std::fs::create_dir_all(&dir);
-        let wpath: Vec<u16> = dir.to_string_lossy().encode_utf16().chain(std::iter::once(0)).collect();
-        unsafe {
-            let _ = ShellExecuteW(
-                Some(HWND(self.hwnd as *mut _)),
-                w!("open"),
-                PCWSTR(wpath.as_ptr()),
-                PCWSTR::null(),
-                PCWSTR::null(),
-                SW_SHOW,
-            );
-        }
+        let target = dir.to_string_lossy().into_owned();
+        std::thread::spawn(move || open_shell_target(&target));
         self.rescan_packs();
     }
 
@@ -999,18 +990,30 @@ fn create_glass_window(init_w: f32, init_h: f32) -> anyhow::Result<HWND> {
     }
 }
 
-fn open_external_url(url: &str) {
-    let w_url: Vec<u16> = url.encode_utf16().chain(std::iter::once(0)).collect();
+fn open_shell_target(target: &str) {
+    let w_target: Vec<u16> = target.encode_utf16().chain(std::iter::once(0)).collect();
     unsafe {
+        use windows::Win32::System::Com::{
+            COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
+        };
+        let hr = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
         let _ = ShellExecuteW(
             None,
             windows_core::w!("open"),
-            windows_core::PCWSTR(w_url.as_ptr()),
+            windows_core::PCWSTR(w_target.as_ptr()),
             windows_core::PCWSTR::null(),
             windows_core::PCWSTR::null(),
             windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL,
         );
+        if hr.is_ok() {
+            CoUninitialize();
+        }
     }
+}
+
+fn open_external_url(url: &str) {
+    let target = url.to_string();
+    std::thread::spawn(move || open_shell_target(&target));
 }
 
 pub fn run() {
