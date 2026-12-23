@@ -1,6 +1,6 @@
 # WinGet Package Manifest (ready to submit to microsoft/winget-pkgs or install locally with `winget install -m`)
 PackageIdentifier: jokwa135.CLACKit
-PackageVersion: 1.1.0
+PackageVersion: 1.1.1
 PackageLocale: en-US
 Publisher: Joshua Santillan
 PublisherUrl: https://github.com/jokwa135
@@ -20,7 +20,7 @@ InstallerType: inno
 Scope: user
 Installers:
   - Architecture: x64
-    InstallerUrl: https://github.com/jokwa135/clackit/releases/download/v1.1.0/CLACKit-1.1.0-windows-x64-setup.exe
-    InstallerSha256: 3560F0605E4C53F51B30C44751E842E9A8D08F9FEC8717B9324C3FDCFCB6AF12
+    InstallerUrl: https://github.com/jokwa135/clackit/releases/download/v1.1.1/CLACKit-1.1.1-windows-x64-setup.exe
+    InstallerSha256: 90717046B0F78F18179472E82689E6C2E6CAFD572FC237072DE93775EEBC0B26
 ManifestType: singleton
 ManifestVersion: 1.6.0
