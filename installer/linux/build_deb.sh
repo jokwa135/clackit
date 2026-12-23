@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-VERSION="${1:-1.1.0}"
+VERSION="${1:-1.1.1}"
 BINARY_PATH="${2:-target/release/clackit}"
 OUT_DIR="${3:-dist}"
 ARCH="${4:-amd64}"
