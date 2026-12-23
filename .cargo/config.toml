@@ -1,6 +1,14 @@
 [build]
 rustflags = [
-    "--remap-path-prefix=D:\\AI\\Projects\\Hyperclack=/hyperclack",
+    "--remap-path-prefix=D:\\AI\\Projects\\CLACKit=/clackit",
+    "--remap-path-prefix=D:\\AI\\Runtimes\\cargo=/cargo",
+    "--remap-path-prefix=D:\\AI\\Runtimes\\rustup=/rustup",
+]
+
+[target.x86_64-pc-windows-msvc]
+rustflags = [
+    "-C", "target-feature=+crt-static",
+    "--remap-path-prefix=D:\\AI\\Projects\\CLACKit=/clackit",
     "--remap-path-prefix=D:\\AI\\Runtimes\\cargo=/cargo",
     "--remap-path-prefix=D:\\AI\\Runtimes\\rustup=/rustup",
 ]
