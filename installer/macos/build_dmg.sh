@@ -18,6 +18,7 @@ mkdir -p "${APP_DIR}/Contents/Resources"
 
 cp "${BINARY_PATH}" "${APP_DIR}/Contents/MacOS/clackit"
 chmod +x "${APP_DIR}/Contents/MacOS/clackit"
+cp LICENSE THIRD_PARTY_NOTICES.md "${APP_DIR}/Contents/Resources/"
 
 # Build multi-resolution macOS .icns icon from 512x512 PNG
 ICON_SRC="crates/clackit/assets/clackit-512.png"

@@ -5,6 +5,9 @@ edition.workspace = true
 license.workspace = true
 publish = false
 
+[lints]
+workspace = true
+
 [dependencies]
 anyhow.workspace = true
 crossbeam-channel.workspace = true
@@ -22,3 +25,6 @@ windows-core.workspace = true
 
 [target.'cfg(not(windows))'.dependencies]
 cpal = "0.15"
+
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+x11rb = { version = "0.13", features = ["xinput"] }

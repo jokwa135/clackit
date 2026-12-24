@@ -1,5 +1,4 @@
-//! Native Direct2D theme palette over HyperGlass liquid glass,
-//! syncing automatically with RustyFiles' active `theme.toml`.
+//! Colors and fonts, following RustyFiles' active `theme.toml` when it is installed.
 
 use hc_audio::settings::Settings;
 use hc_glass::d2d::Color;

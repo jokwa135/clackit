@@ -5,7 +5,10 @@
 use std::collections::{HashMap, VecDeque};
 
 use hc_audio::mixer::WAVE_SLOTS;
+use hc_audio::settings::{BoardMod, KeyboardLayout, MouseClickMode, Settings};
 use hc_glass::d2d::Color;
+
+use crate::ui::{ClackUi, DROPDOWN_ROW_H, HERO_RECT, HitTarget, PICKER_RECT, SliderId, UiRect, in_rect};
 
 #[derive(Clone, Copy, Debug)]
 pub struct SmoothVal {
@@ -123,7 +126,8 @@ pub struct MotionState {
     pub key_travel: HashMap<&'static str, SpringVal>,
     pub key_glow: HashMap<&'static str, f32>,
     pub ripples: Vec<AcousticRipple>,
-    pub time: f32,
+    /// Seconds since start. `f32` would stop advancing after about three days.
+    pub time: f64,
     pub knob_vol: SmoothVal,
     pub knob_stereo: SmoothVal,
     pub knob_release: SmoothVal,
@@ -142,9 +146,11 @@ pub struct MotionState {
     pub win_anim_h: SmoothVal,
     pub wave_l: [f32; WAVE_SLOTS],
     pub wave_r: [f32; WAVE_SLOTS],
-    pub stroke_times: VecDeque<f32>,
+    pub stroke_times: VecDeque<f64>,
     pub wpm_display: SmoothVal,
     pub wpm_alpha: SmoothVal,
+    /// Whether anything beyond the idle shimmer moved in the last tick.
+    pub active: bool,
 }
 
 impl MotionState {
@@ -205,6 +211,7 @@ impl MotionState {
             stroke_times: VecDeque::with_capacity(64),
             wpm_display: SmoothVal::new(0.0, 6.0),
             wpm_alpha: SmoothVal::new(0.0, 8.0),
+            active: true,
         }
     }
 
@@ -311,60 +318,65 @@ impl MotionState {
 
     pub fn tick(&mut self, dt: f32, wave_l: &[f32; WAVE_SLOTS], wave_r: &[f32; WAVE_SLOTS]) {
         let dt = dt.min(0.05);
-        self.time += dt;
-        self.hero_press.step(dt);
-        self.dropdown_open.step(dt);
-        self.settings_open.step(dt);
-        self.tab_pill_x.step(dt);
-        self.tab_pill_w.step(dt);
-        self.layout_pill_x.step(dt);
-        self.layout_pill_w.step(dt);
-        self.mod_pill_x.step(dt);
-        self.mod_pill_w.step(dt);
-        self.mouse_pill_x.step(dt);
-        self.mouse_pill_w.step(dt);
-        self.power_knob.step(dt);
+        self.time += f64::from(dt);
+        let mut active = false;
+        active |= self.hero_press.step(dt);
+        active |= self.dropdown_open.step(dt);
+        active |= self.settings_open.step(dt);
+        active |= self.tab_pill_x.step(dt);
+        active |= self.tab_pill_w.step(dt);
+        active |= self.layout_pill_x.step(dt);
+        active |= self.layout_pill_w.step(dt);
+        active |= self.mod_pill_x.step(dt);
+        active |= self.mod_pill_w.step(dt);
+        active |= self.mouse_pill_x.step(dt);
+        active |= self.mouse_pill_w.step(dt);
+        active |= self.power_knob.step(dt);
         if self.power_on {
             if self.power_wave < 1.35 {
+                active = true;
                 self.power_wave = (self.power_wave + dt * 1.75).min(1.35);
             }
         } else if self.power_wave > 0.0 {
+            active = true;
             self.power_wave = (self.power_wave - dt * 2.4).max(0.0);
         }
-        self.stem_r.step(dt);
-        self.stem_g.step(dt);
-        self.stem_b.step(dt);
-        self.knob_vol.step(dt);
-        self.knob_stereo.step(dt);
-        self.knob_release.step(dt);
-        self.knob_pitch.step(dt);
+        active |= self.stem_r.step(dt);
+        active |= self.stem_g.step(dt);
+        active |= self.stem_b.step(dt);
+        active |= self.knob_vol.step(dt);
+        active |= self.knob_stereo.step(dt);
+        active |= self.knob_release.step(dt);
+        active |= self.knob_pitch.step(dt);
         for ka in &mut self.knob_active {
-            ka.step(dt);
+            active |= ka.step(dt);
         }
         for bh in &mut self.btn_hover {
-            bh.step(dt);
+            active |= bh.step(dt);
         }
         for bp in &mut self.btn_press {
-            bp.step(dt);
+            active |= bp.step(dt);
         }
         for cb in &mut self.cb_anim {
-            cb.step(dt);
+            active |= cb.step(dt);
         }
-        self.dropdown_hover_y.step(dt);
-        self.dropdown_hover_alpha.step(dt);
-        self.dropdown_scroll_anim.step(dt);
+        active |= self.dropdown_hover_y.step(dt);
+        active |= self.dropdown_hover_alpha.step(dt);
+        active |= self.dropdown_scroll_anim.step(dt);
         if self.layout_wave < 1.6 {
+            active = true;
             self.layout_wave = (self.layout_wave + dt * 3.8).min(1.6);
         }
-        self.win_anim_w.step(dt);
-        self.win_anim_h.step(dt);
+        active |= self.win_anim_w.step(dt);
+        active |= self.win_anim_h.step(dt);
 
         if self.switch_reveal < 1.0 {
+            active = true;
             self.switch_reveal = (self.switch_reveal + dt * 5.2).min(1.0);
         }
 
         for tr in self.key_travel.values_mut() {
-            tr.step(dt);
+            active |= tr.step(dt);
         }
         self.key_glow.retain(|_, g| {
             *g *= (1.0 - dt * 5.5).max(0.0);
@@ -379,6 +391,7 @@ impl MotionState {
         for i in 0..WAVE_SLOTS {
             self.wave_l[i] += (wave_l[i] - self.wave_l[i]) * 0.55;
             self.wave_r[i] += (wave_r[i] - self.wave_r[i]) * 0.55;
+            active |= self.wave_l[i].abs().max(self.wave_r[i].abs()) > 0.002;
         }
 
         while let Some(&front) = self.stroke_times.front() {
@@ -389,16 +402,116 @@ impl MotionState {
             }
         }
         let recent = self.stroke_times.len();
-        let last_age = self.stroke_times.back().map(|&t| self.time - t).unwrap_or(99.0);
+        let last_age = self.stroke_times.back().map(|&t| self.time - t).unwrap_or(f64::MAX);
         if recent >= 2 && last_age < 3.5 {
-            let span = (self.time - self.stroke_times[0]).max(0.6);
+            let span = (self.time - self.stroke_times[0]).max(0.6) as f32;
             let wpm = ((recent as f32 / 5.0) * (60.0 / span)).clamp(0.0, 240.0);
             self.wpm_display.set(wpm);
             self.wpm_alpha.set(1.0);
+            active = true;
         } else {
             self.wpm_alpha.set(0.0);
         }
-        self.wpm_display.step(dt);
-        self.wpm_alpha.step(dt);
+        active |= self.wpm_display.step(dt);
+        active |= self.wpm_alpha.step(dt);
+        self.active = active || !self.key_glow.is_empty() || !self.ripples.is_empty();
+    }
+
+    /// Slides the open settings panel's pills to the current choices, or jumps there with `snap`.
+    pub fn move_settings_pills(&mut self, ui: &ClackUi, s: &Settings, snap: bool) {
+        let index = |found: Option<usize>| found.unwrap_or(0);
+        let layout = ui.layout_seg_rect(index(KeyboardLayout::ALL.iter().position(|&l| l == s.layout)));
+        let board = ui.mod_seg_rect(index(BoardMod::ALL.iter().position(|&m| m == s.board_mod)));
+        let mouse = ui.mouse_seg_rect(index(MouseClickMode::ALL.iter().position(|&m| m == s.mouse_clicks)));
+        for (rect, pill_x, pill_w) in [
+            (layout, &mut self.layout_pill_x, &mut self.layout_pill_w),
+            (board, &mut self.mod_pill_x, &mut self.mod_pill_w),
+            (mouse, &mut self.mouse_pill_x, &mut self.mouse_pill_w),
+        ] {
+            if snap {
+                pill_x.snap(rect.0);
+                pill_w.snap(rect.2);
+            } else {
+                pill_x.set(rect.0);
+                pill_w.set(rect.2);
+            }
+        }
+    }
+
+    /// Checkbox states in `cb_anim` order.
+    fn checkboxes(s: &Settings) -> [bool; 4] {
+        [s.minimize_to_tray, s.launch_at_startup, s.auto_pause_fullscreen, s.show_wpm]
+    }
+
+    pub fn snap_checkboxes(&mut self, s: &Settings) {
+        for (anim, on) in self.cb_anim.iter_mut().zip(Self::checkboxes(s)) {
+            anim.snap(f32::from(on));
+        }
+    }
+
+    /// Points every hover, press and checkbox animation at the current UI state. Call once per
+    /// frame, before `tick`.
+    pub fn follow_ui(&mut self, ui: &ClackUi, s: &Settings, dragging: Option<SliderId>) {
+        let hovered = |r: UiRect| in_rect(ui.hover_x, ui.hover_y, r);
+        let overlay = ui.dropdown_open || ui.settings_open;
+        let hit = if overlay { HitTarget::None } else { ui.hit_test(ui.hover_x, ui.hover_y) };
+        for &id in SliderId::ALL {
+            let target = if dragging == Some(id) {
+                1.0
+            } else if hit == HitTarget::Slider(id) {
+                0.55
+            } else {
+                0.0
+            };
+            self.knob_active[id.index()].set(target);
+        }
+
+        let buttons = [
+            (hovered(ui.gear_rect()), HitTarget::SettingsToggle),
+            (hovered(ui.minimize_rect()), HitTarget::Minimize),
+            (hovered(ui.close_rect()), HitTarget::Close),
+            (!ui.settings_open && hovered(PICKER_RECT), HitTarget::SwitchPicker),
+            (!overlay && hovered(HERO_RECT), HitTarget::HeroKeycap),
+            (!overlay && hovered(ui.test_rect()), HitTarget::TestButton),
+        ];
+        for (i, (hover, target)) in buttons.into_iter().enumerate() {
+            self.btn_hover[i].set(f32::from(hover));
+            self.btn_press[i].set(f32::from(ui.pressed_btn.as_ref() == Some(&target)));
+        }
+        for (anim, on) in self.cb_anim.iter_mut().zip(Self::checkboxes(s)) {
+            anim.set(f32::from(on));
+        }
+
+        self.dropdown_scroll_anim.set(ui.dropdown_scroll);
+        match ui.dropdown_row_at(ui.hover_x, ui.hover_y, self.dropdown_scroll_anim.value) {
+            Some(row) => {
+                self.dropdown_hover_y.set(row as f32 * DROPDOWN_ROW_H);
+                self.dropdown_hover_alpha.set(1.0);
+            }
+            None => self.dropdown_hover_alpha.set(0.0),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wpm_badge_fades_after_days_of_uptime() {
+        let mut m = MotionState::new(Color::rgb(1.0, 1.0, 1.0), true, 0.5, 0.5, 0.5, 0.0, 400.0, 400.0);
+        m.time = 30.0 * 86_400.0;
+        let quiet = [0.0; WAVE_SLOTS];
+        for _ in 0..10 {
+            m.on_key("KeyA", true, None);
+            m.on_key("KeyA", false, None);
+            m.tick(0.0145, &quiet, &quiet);
+        }
+        assert!(m.active);
+        for _ in 0..1000 {
+            m.tick(0.0145, &quiet, &quiet);
+        }
+        assert_eq!(m.wpm_alpha.value, 0.0);
+        assert!(!m.active, "everything should have settled");
     }
 }

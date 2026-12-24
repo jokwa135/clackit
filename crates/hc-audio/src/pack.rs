@@ -15,6 +15,9 @@ use symphonia::core::probe::Hint;
 
 const MAGIC: &[u8; 4] = b"HCLK";
 
+/// Used on first run and whenever the saved pack can no longer be loaded.
+pub const DEFAULT_PACK: &str = "c-mx-black-abs";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SwitchCategory {
     Linear,
@@ -25,14 +28,6 @@ pub enum SwitchCategory {
 }
 
 impl SwitchCategory {
-    pub const ALL: &'static [Self] = &[
-        Self::Linear,
-        Self::Tactile,
-        Self::Clicky,
-        Self::Topre,
-        Self::Custom,
-    ];
-
     pub fn label(self) -> &'static str {
         match self {
             Self::Linear => "Linear",
@@ -50,7 +45,6 @@ pub struct PackEntry {
     pub name: String,
     pub category: SwitchCategory,
     pub stem_rgba: u32,
-    pub is_custom: bool,
 }
 
 impl From<&PackMeta> for PackEntry {
@@ -60,7 +54,6 @@ impl From<&PackMeta> for PackEntry {
             name: m.name.to_string(),
             category: m.category,
             stem_rgba: m.stem_rgba,
-            is_custom: false,
         }
     }
 }
@@ -134,10 +127,6 @@ pub fn embedded_pack_bytes(id: &str) -> Option<&'static [u8]> {
     })
 }
 
-pub fn find_meta(id: &str) -> Option<&'static PackMeta> {
-    PACKS.iter().find(|p| p.id == id)
-}
-
 #[derive(Clone, Debug, Deserialize)]
 pub struct KeySlices {
     pub down: Vec<[u32; 2]>,
@@ -198,9 +187,7 @@ pub fn load_pack(id: &str) -> Result<Arc<LoadedPack>> {
         bail!("truncated .hcp header for {id}");
     }
     let header: HcpHeader = serde_json::from_slice(&bytes[12..12 + header_len])?;
-    let flac_slice = bytes[12 + header_len..].to_vec();
-
-    let (sample_rate, channels, pcm) = decode_audio_bytes(&flac_slice, Some("flac"))?;
+    let (sample_rate, channels, pcm) = decode_audio_bytes(&bytes[12 + header_len..], Some("flac"))?;
     Ok(Arc::new(LoadedPack {
         id: header.id,
         name: header.name,
@@ -269,19 +256,6 @@ pub fn decode_audio_bytes(bytes: &[u8], ext_hint: Option<&str>) -> Result<(u32, 
     Ok((sample_rate, channels, samples))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn all_embedded_packs_decode() {
-        for meta in PACKS {
-            let p = load_pack(meta.id).unwrap_or_else(|e| panic!("{}: {e:#}", meta.id));
-            assert!(p.total_frames() > 1000, "{} had too few frames", meta.id);
-        }
-    }
-}
-
 /// Maps a DOM key code to its horizontal QWERTY stereo position (-1.0 left .. +1.0 right).
 pub fn key_pan_position(code: &str) -> f32 {
     match code {
@@ -314,6 +288,19 @@ pub fn key_pan_position(code: &str) -> f32 {
                 }
             }
             0.0
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn all_embedded_packs_decode() {
+        for meta in PACKS {
+            let p = load_pack(meta.id).unwrap_or_else(|e| panic!("{}: {e:#}", meta.id));
+            assert!(p.total_frames() > 1000, "{} had too few frames", meta.id);
         }
     }
 }

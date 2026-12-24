@@ -67,7 +67,6 @@ pub fn scan_custom_packs(data_dir: &Path) -> Vec<PackEntry> {
                 name: m.name,
                 category: SwitchCategory::Custom,
                 stem_rgba: m.stem_rgba,
-                is_custom: true,
             });
             continue;
         }
@@ -89,11 +88,10 @@ pub fn scan_custom_packs(data_dir: &Path) -> Vec<PackEntry> {
                 name,
                 category: SwitchCategory::Custom,
                 stem_rgba: stem,
-                is_custom: true,
             });
         }
     }
-    entries.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    entries.sort_by_key(|e| e.name.to_lowercase());
     entries
 }
 
@@ -153,18 +151,9 @@ pub fn import_single_sound(src_path: &Path, data_dir: &Path) -> Result<PackEntry
         resample_linear(&mono_src, src_sr as f64 / sr as f64)
     };
 
-    // Trim leading silence (keep 1.5 ms pre-roll) and cap to 420 ms with smooth fade-out
-    let peak = resampled.iter().fold(0.0f32, |m, &x| m.max(x.abs()));
-    if peak < 1e-5 {
-        bail!("audio file is silent");
-    }
-    let thresh = peak * 0.04;
-    let onset = resampled
-        .iter()
-        .position(|&x| x.abs() >= thresh)
-        .unwrap_or(0)
-        .saturating_sub((sr as usize * 15) / 10_000);
+    // Keep up to 420 ms starting just before the hit, with a smooth fade-out
     let max_len = (sr as usize * 42) / 100;
+    let onset = find_hit_onset(&resampled, sr as usize, max_len).context("audio file is silent")?;
     let end = (onset + max_len).min(resampled.len());
     let mut base: Vec<f32> = resampled[onset..end].to_vec();
     let fade_len = (base.len() / 6).clamp(32, 800);
@@ -173,7 +162,7 @@ pub fn import_single_sound(src_path: &Path, data_dir: &Path) -> Result<PackEntry
         let t = 1.0 - (i as f32 / fade_len as f32);
         *s *= t * t;
     }
-    let norm = 0.88 / peak;
+    let norm = 0.88 / peak_of(&base).max(1e-5);
     for s in &mut base {
         *s *= norm;
     }
@@ -288,8 +277,38 @@ pub fn import_single_sound(src_path: &Path, data_dir: &Path) -> Result<PackEntry
         name: display_name,
         category: SwitchCategory::Custom,
         stem_rgba,
-        is_custom: true,
     })
+}
+
+fn peak_of(pcm: &[f32]) -> f32 {
+    pcm.iter().fold(0.0f32, |m, &x| m.max(x.abs()))
+}
+
+/// Finds where the clip should start (with 1.5 ms of pre-roll), or `None` for silence.
+/// Uses the first audible sound, unless the loudest part lies beyond `max_len` of it. Then it
+/// starts at the beginning of that louder hit.
+fn find_hit_onset(pcm: &[f32], sr: usize, max_len: usize) -> Option<usize> {
+    let peak = peak_of(pcm);
+    if peak < 1e-5 {
+        return None;
+    }
+    let loud = |x: &f32| x.abs() >= peak * 0.04;
+    let mut onset = pcm.iter().position(loud)?;
+    let hit_at = pcm.iter().position(|x| x.abs() >= peak * 0.5)?;
+    if hit_at >= onset + max_len {
+        // Walk back in 1 ms steps, for at most 60 ms, until the attack has faded out
+        let step = (sr / 1000).max(1);
+        let attack = |x: &f32| x.abs() >= peak * 0.15;
+        onset = hit_at;
+        for _ in 0..60 {
+            let from = onset.saturating_sub(step);
+            if from == onset || !pcm[from..onset].iter().any(attack) {
+                break;
+            }
+            onset = from;
+        }
+    }
+    Some(onset.saturating_sub((sr * 15) / 10_000))
 }
 
 fn resample_linear(src: &[f32], step: f64) -> Vec<f32> {
@@ -405,6 +424,25 @@ fn stem_from_slug(slug: &str) -> u32 {
     PALETTE[(d[0] as usize) % PALETTE.len()]
 }
 
+/// Converts interleaved audio to `ch_out` channels at `sr_out`, so clips can share one bank.
+fn match_format(pcm: &[f32], ch: usize, sr: u32, ch_out: usize, sr_out: u32) -> Vec<f32> {
+    let ch = ch.max(1);
+    if ch == ch_out && sr == sr_out {
+        return pcm.to_vec();
+    }
+    let step = sr as f64 / sr_out as f64;
+    let planes: Vec<Vec<f32>> = (0..ch_out)
+        .map(|c| {
+            let plane: Vec<f32> = pcm
+                .chunks_exact(ch)
+                .map(|fr| if ch_out == 1 { fr.iter().sum::<f32>() / ch as f32 } else { fr[c.min(ch - 1)] })
+                .collect();
+            resample_linear(&plane, step)
+        })
+        .collect();
+    (0..planes[0].len()).flat_map(|i| planes.iter().map(move |p| p[i])).collect()
+}
+
 fn load_mechvibes_pack(dir: &Path, id: &str) -> Result<Arc<LoadedPack>> {
     let cfg_bytes = fs::read(dir.join("config.json"))?;
     let cfg: serde_json::Value = serde_json::from_slice(&cfg_bytes)?;
@@ -439,21 +477,13 @@ fn load_mechvibes_pack(dir: &Path, id: &str) -> Result<Arc<LoadedPack>> {
             };
             if first {
                 sr_out = sr;
-                ch_out = ch.max(1);
+                ch_out = ch.clamp(1, 2);
                 first = false;
             }
-            let mono_or_matched = if ch == ch_out {
-                pcm
-            } else if ch_out == 1 {
-                pcm.chunks_exact(ch)
-                    .map(|fr| fr.iter().sum::<f32>() / ch as f32)
-                    .collect()
-            } else {
-                pcm.iter().flat_map(|&x| [x, x]).collect()
-            };
+            let matched = match_format(&pcm, ch, sr, ch_out, sr_out);
             let start_frame = (bank.len() / ch_out) as u32;
-            let len_frames = (mono_or_matched.len() / ch_out) as u32;
-            bank.extend_from_slice(&mono_or_matched);
+            let len_frames = (matched.len() / ch_out) as u32;
+            bank.extend_from_slice(&matched);
             let dom = mechvibes_code_to_dom(kcode);
             let entry = keys
                 .entry(dom.to_string())
@@ -571,5 +601,27 @@ mod tests {
             "Space should have distinct stabilizer slice"
         );
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn import_uses_the_loud_hit_even_when_it_comes_late() {
+        let sr = 44_100usize;
+        let pcm: Vec<f32> = (0..sr * 2)
+            .map(|i| (i as f32 * 0.2).sin() * if i < sr * 6 / 10 { 0.05 } else { 0.9 })
+            .collect();
+        let max_len = sr * 42 / 100;
+        let onset = find_hit_onset(&pcm, sr, max_len).unwrap();
+        assert!(onset.abs_diff(sr * 6 / 10) < sr / 100, "onset {onset}");
+        assert!(peak_of(&pcm[onset..onset + max_len]) > 0.85);
+        assert_eq!(find_hit_onset(&[0.0; 500], sr, max_len), None);
+    }
+
+    #[test]
+    fn mixed_formats_keep_their_duration() {
+        let stereo_22k = vec![0.5f32; 2205 * 2];
+        let mono_44k = match_format(&stereo_22k, 2, 22_050, 1, 44_100);
+        assert!(mono_44k.len().abs_diff(4410) <= 2);
+        let stereo_44k = match_format(&vec![0.5; 4410], 1, 44_100, 2, 44_100);
+        assert_eq!(stereo_44k.len(), 8820);
     }
 }

@@ -12,6 +12,16 @@ use crate::motion::MotionState;
 use crate::theme::{FONT_DISPLAY, FONT_MONO, Palette};
 
 pub const WIN_RADIUS: f32 = 14.0;
+pub const MAX_WIN_W: f32 = 1100.0;
+pub const MAX_WIN_H: f32 = 760.0;
+
+/// `(x, y, w, h)` in DIPs. Hit testing, hover effects and drawing all share the rectangles below.
+pub type UiRect = (f32, f32, f32, f32);
+pub const HERO_RECT: UiRect = (16.0, 46.0, 44.0, 44.0);
+pub const PICKER_RECT: UiRect = (68.0, 46.0, 204.0, 44.0);
+pub const DROPDOWN_ROW_H: f32 = 30.0;
+/// Closing to the tray only works where there is a tray icon.
+const HAS_TRAY: bool = cfg!(windows);
 
 const ICON_BASE_BGRA: &[u8] = include_bytes!("../assets/icon-base-128.bgra");
 const ICON_FRAME_BGRA: &[u8] = include_bytes!("../assets/icon-frame-128.bgra");
@@ -158,7 +168,7 @@ pub struct ClackUi {
     pub pressed_btn: Option<HitTarget>,
     pub packs: Vec<PackEntry>,
     pub keys: Vec<KeySpec>,
-    pub well_rect: (f32, f32, f32, f32),
+    pub well_rect: UiRect,
 }
 
 impl ClackUi {
@@ -192,10 +202,7 @@ impl ClackUi {
     }
 
     fn rebuild_keyboard(&mut self) {
-        let case_x = 14.0;
-        let case_y = 100.0;
-        let case_w = (self.win_w - 28.0).max(200.0);
-        let case_h = (self.win_h - 238.0).max(110.0);
+        let (case_x, case_y, case_w, case_h) = self.case_rect();
         let well_x = case_x + 6.0;
         let well_y = case_y + 6.0;
         let well_w = case_w - 12.0;
@@ -206,6 +213,46 @@ impl ClackUi {
 
     pub fn find_pack(&self, id: &str) -> Option<&PackEntry> {
         self.packs.iter().find(|p| p.id == id)
+    }
+
+    fn titlebar_btn_rect(&self, from_right: f32) -> UiRect {
+        (self.win_w - 32.0 - from_right * 26.0, 7.0, 24.0, 24.0)
+    }
+
+    pub fn close_rect(&self) -> UiRect {
+        self.titlebar_btn_rect(0.0)
+    }
+
+    pub fn minimize_rect(&self) -> UiRect {
+        self.titlebar_btn_rect(1.0)
+    }
+
+    pub fn gear_rect(&self) -> UiRect {
+        self.titlebar_btn_rect(2.0)
+    }
+
+    pub fn test_rect(&self) -> UiRect {
+        (16.0, self.win_h - 30.0, 82.0, 24.0)
+    }
+
+    fn tray_rect(&self) -> UiRect {
+        (self.win_w - 154.0, self.win_h - 30.0, 62.0, 24.0)
+    }
+
+    /// Outer keyboard case.
+    fn case_rect(&self) -> UiRect {
+        (14.0, 100.0, (self.win_w - 28.0).max(200.0), (self.win_h - 238.0).max(110.0))
+    }
+
+    /// The stabilizer choice `step` places away. `None` means matching the main pack, and sits
+    /// before the first and after the last pack.
+    pub fn step_stabilizer(&self, current: Option<&str>, step: isize) -> Option<String> {
+        let slots = self.packs.len() as isize + 1;
+        let slot = current
+            .and_then(|id| self.packs.iter().position(|p| p.id == id))
+            .map_or(0, |i| i as isize + 1);
+        let next = (slot + step).rem_euclid(slots);
+        (next > 0).then(|| self.packs[next as usize - 1].id.clone())
     }
 
     pub fn power_center(&self) -> (f32, f32) {
@@ -224,13 +271,13 @@ impl ClackUi {
             .or(Some((0.5, 0.5)))
     }
 
-    pub fn dropdown_rect(&self) -> (f32, f32, f32, f32) {
+    pub fn dropdown_rect(&self) -> UiRect {
         let dw = (self.win_w - 32.0).min(420.0);
         let dh = (self.win_h - 130.0).clamp(180.0, 256.0);
         (16.0, 98.0, dw, dh)
     }
 
-    pub fn tab_rect_in(&self, idx: usize) -> (f32, f32, f32, f32) {
+    pub fn tab_rect_in(&self, idx: usize) -> UiRect {
         let (dx, dy, dw, _) = self.dropdown_rect();
         let pad = 8.0;
         let inner_w = dw - pad * 2.0;
@@ -238,35 +285,51 @@ impl ClackUi {
         (dx + pad + idx as f32 * slot_w, dy + 6.0, slot_w - 3.0, 22.0)
     }
 
-    pub fn settings_rect(&self) -> (f32, f32, f32, f32) {
+    pub fn settings_rect(&self) -> UiRect {
         let sw = (self.win_w - 32.0).min(410.0);
         let sh = 294.0;
         let sx = ((self.win_w - sw) * 0.5).max(16.0);
         (sx, 46.0, sw, sh)
     }
 
-    pub fn layout_seg_rect(&self, idx: usize) -> (f32, f32, f32, f32) {
+    /// The part of a settings row right of its label, split into `count` equal buttons.
+    fn settings_row_rect(&self, row_y: f32, h: f32, count: usize, gap: f32, idx: usize) -> UiRect {
         let (sx, sy, sw, _) = self.settings_rect();
-        let ctrl_x = sx + 96.0;
-        let ctrl_w = sw - 110.0;
-        let seg5 = (ctrl_w - 4.0 * 4.0) / 5.0;
-        (ctrl_x + idx as f32 * (seg5 + 4.0), sy + 14.0, seg5, 26.0)
+        let w = (sw - 110.0 - gap * (count - 1) as f32) / count as f32;
+        (sx + 96.0 + idx as f32 * (w + gap), sy + row_y, w, h)
     }
 
-    pub fn mod_seg_rect(&self, idx: usize) -> (f32, f32, f32, f32) {
-        let (sx, sy, sw, _) = self.settings_rect();
-        let ctrl_x = sx + 96.0;
-        let ctrl_w = sw - 110.0;
-        let seg4 = (ctrl_w - 4.0 * 3.0) / 4.0;
-        (ctrl_x + idx as f32 * (seg4 + 4.0), sy + 52.0, seg4, 26.0)
+    pub fn layout_seg_rect(&self, idx: usize) -> UiRect {
+        self.settings_row_rect(14.0, 26.0, KeyboardLayout::ALL.len(), 4.0, idx)
     }
 
-    pub fn mouse_seg_rect(&self, idx: usize) -> (f32, f32, f32, f32) {
+    pub fn mod_seg_rect(&self, idx: usize) -> UiRect {
+        self.settings_row_rect(52.0, 26.0, BoardMod::ALL.len(), 4.0, idx)
+    }
+
+    fn stabilizer_rect(&self) -> UiRect {
+        self.settings_row_rect(90.0, 26.0, 1, 0.0, 0)
+    }
+
+    pub fn mouse_seg_rect(&self, idx: usize) -> UiRect {
+        self.settings_row_rect(128.0, 26.0, MouseClickMode::ALL.len(), 4.0, idx)
+    }
+
+    /// 0 = import a sound, 1 = open the packs folder.
+    fn custom_btn_rect(&self, idx: usize) -> UiRect {
+        self.settings_row_rect(166.0, 26.0, 2, 6.0, idx)
+    }
+
+    /// 0 = startup, 1 = fullscreen pause, 2 = WPM.
+    fn toggle_rect(&self, idx: usize) -> UiRect {
         let (sx, sy, sw, _) = self.settings_rect();
-        let ctrl_x = sx + 96.0;
-        let ctrl_w = sw - 110.0;
-        let seg4 = (ctrl_w - 4.0 * 3.0) / 4.0;
-        (ctrl_x + idx as f32 * (seg4 + 4.0), sy + 128.0, seg4, 26.0)
+        let w = (sw - 28.0) / 3.0;
+        (sx + 14.0 + idx as f32 * w, sy + 208.0, w, 26.0)
+    }
+
+    /// 0 = GitHub, 1 = Buy Me a Coffee.
+    fn about_btn_rect(&self, idx: usize) -> UiRect {
+        self.settings_row_rect(252.0, 28.0, 2, 6.0, idx)
     }
 
     /// Center `(cx, cy)` and hit radius of each of the 4 rotary knobs in the console row.
@@ -284,11 +347,23 @@ impl ClackUi {
             .collect()
     }
 
+    /// Index of the dropdown row at a point, with the list scrolled by `scroll`.
+    pub fn dropdown_row_at(&self, x: f32, y: f32, scroll: f32) -> Option<usize> {
+        let (dx, dy, dw, dh) = self.dropdown_rect();
+        let list = (dx, dy + 35.0, dw, dh - 39.0);
+        let local_y = y - list.1 + scroll - 5.0;
+        if !self.dropdown_open || !in_rect(x, y, list) || local_y < 0.0 {
+            return None;
+        }
+        let row = (local_y / DROPDOWN_ROW_H) as usize;
+        (row < self.filtered_packs().len()).then_some(row)
+    }
+
     pub fn scroll_dropdown(&mut self, delta: f32) {
         let (_, _, _, dh) = self.dropdown_rect();
         let list_h = (dh - 39.0).max(40.0);
         let count = self.filtered_packs().len();
-        let content_h = count as f32 * 30.0 + 10.0;
+        let content_h = count as f32 * DROPDOWN_ROW_H + 10.0;
         let max_scroll = (content_h - list_h).max(0.0);
         self.dropdown_scroll = (self.dropdown_scroll - delta * 32.0).clamp(0.0, max_scroll);
     }
@@ -335,13 +410,13 @@ impl ClackUi {
 
     pub fn hit_test(&self, x: f32, y: f32) -> HitTarget {
         // Titlebar controls (Gear, Minimize, Close)
-        if in_rect(x, y, self.win_w - 32.0, 7.0, 24.0, 24.0) {
+        if in_rect(x, y, self.close_rect()) {
             return HitTarget::Close;
         }
-        if in_rect(x, y, self.win_w - 58.0, 7.0, 24.0, 24.0) {
+        if in_rect(x, y, self.minimize_rect()) {
             return HitTarget::Minimize;
         }
-        if in_rect(x, y, self.win_w - 84.0, 7.0, 24.0, 24.0) {
+        if in_rect(x, y, self.gear_rect()) {
             return HitTarget::SettingsToggle;
         }
         if y <= 38.0 {
@@ -349,36 +424,23 @@ impl ClackUi {
         }
 
         if self.settings_open {
-            let (sx, sy, sw, sh) = self.settings_rect();
-            if in_rect(x, y, sx, sy, sw, sh) {
-                return self.hit_settings(x, y, sx, sy, sw);
+            if in_rect(x, y, self.settings_rect()) {
+                return self.hit_settings(x, y);
             }
             return HitTarget::SettingsBackdrop;
         }
 
         if self.dropdown_open {
-            let (dx, dy, dw, dh) = self.dropdown_rect();
-            if in_rect(x, y, dx, dy, dw, dh) {
-                for i in 0..FilterTab::TABS.len() {
-                    let (tx, ty, tw, th) = self.tab_rect_in(i);
-                    if in_rect(x, y, tx, ty, tw, th) {
-                        return HitTarget::DropdownTab(i);
-                    }
+            if in_rect(x, y, self.dropdown_rect()) {
+                if let Some(i) = (0..FilterTab::TABS.len()).find(|&i| in_rect(x, y, self.tab_rect_in(i))) {
+                    return HitTarget::DropdownTab(i);
                 }
-                let list_y = dy + 35.0;
-                if y >= list_y && y <= dy + dh - 4.0 {
-                    let local_y = (y - list_y) + self.dropdown_scroll - 5.0;
-                    if local_y >= 0.0 {
-                        let idx = (local_y / 30.0) as usize;
-                        let packs = self.filtered_packs();
-                        if let Some(pack) = packs.get(idx) {
-                            return HitTarget::DropdownPack(pack.id.clone());
-                        }
-                    }
-                }
-                return HitTarget::None;
+                return match self.dropdown_row_at(x, y, self.dropdown_scroll) {
+                    Some(row) => HitTarget::DropdownPack(self.filtered_packs()[row].id.clone()),
+                    None => HitTarget::None,
+                };
             }
-            if in_rect(x, y, 68.0, 44.0, 204.0, 48.0) {
+            if in_rect(x, y, PICKER_RECT) {
                 return HitTarget::SwitchPicker;
             }
             return HitTarget::DropdownBackdrop;
@@ -391,18 +453,18 @@ impl ClackUi {
         }
 
         // Clickable 3D Hero Keycap
-        if in_rect(x, y, 16.0, 46.0, 44.0, 44.0) {
+        if in_rect(x, y, HERO_RECT) {
             return HitTarget::HeroKeycap;
         }
 
         // Switch Picker trigger
-        if in_rect(x, y, 68.0, 46.0, 204.0, 44.0) {
+        if in_rect(x, y, PICKER_RECT) {
             return HitTarget::SwitchPicker;
         }
 
         // Mechanical keyboard keys
         for k in &self.keys {
-            if in_rect(x, y, k.x, k.y, k.w, k.h) {
+            if in_rect(x, y, (k.x, k.y, k.w, k.h)) {
                 return HitTarget::Keycap(k.code, k.nx, k.ny);
             }
         }
@@ -416,104 +478,42 @@ impl ClackUi {
         }
 
         // Footer: Test CTA (left) and Tray Checkbox (right)
-        let ty = self.win_h - 30.0;
-        if in_rect(x, y, 16.0, ty, 82.0, 24.0) {
+        if in_rect(x, y, self.test_rect()) {
             return HitTarget::TestButton;
         }
-        if in_rect(x, y, self.win_w - 154.0, ty, 62.0, 24.0) {
+        if HAS_TRAY && in_rect(x, y, self.tray_rect()) {
             return HitTarget::TrayToggle;
         }
 
         HitTarget::None
     }
 
-    fn hit_settings(&self, x: f32, y: f32, sx: f32, sy: f32, sw: f32) -> HitTarget {
-        let ctrl_x = sx + 96.0;
-        let ctrl_w = sw - 110.0;
-
-        // Row 0: Layout (5 segmented buttons)
-        let r0 = sy + 14.0;
-        if y >= r0 && y <= r0 + 26.0 {
-            let seg_w = (ctrl_w - 4.0 * 4.0) / 5.0;
-            for (i, &lay) in KeyboardLayout::ALL.iter().enumerate() {
-                let bx = ctrl_x + i as f32 * (seg_w + 4.0);
-                if in_rect(x, y, bx, r0, seg_w, 26.0) {
-                    return HitTarget::SettingsLayout(lay);
-                }
-            }
+    fn hit_settings(&self, x: f32, y: f32) -> HitTarget {
+        let hit = |r: UiRect| in_rect(x, y, r);
+        if let Some(i) = (0..KeyboardLayout::ALL.len()).find(|&i| hit(self.layout_seg_rect(i))) {
+            return HitTarget::SettingsLayout(KeyboardLayout::ALL[i]);
         }
-
-        // Row 1: Board Mod (4 segmented buttons)
-        let r1 = sy + 52.0;
-        if y >= r1 && y <= r1 + 26.0 {
-            let seg_w = (ctrl_w - 4.0 * 3.0) / 4.0;
-            for (i, &bm) in BoardMod::ALL.iter().enumerate() {
-                let bx = ctrl_x + i as f32 * (seg_w + 4.0);
-                if in_rect(x, y, bx, r1, seg_w, 26.0) {
-                    return HitTarget::SettingsBoardMod(bm);
-                }
-            }
+        if let Some(i) = (0..BoardMod::ALL.len()).find(|&i| hit(self.mod_seg_rect(i))) {
+            return HitTarget::SettingsBoardMod(BoardMod::ALL[i]);
         }
-
-        // Row 2: Stabilizers selector pill
-        let r2 = sy + 90.0;
-        if in_rect(x, y, ctrl_x, r2, ctrl_w, 26.0) {
+        if hit(self.stabilizer_rect()) {
             return HitTarget::SettingsStabilizer;
         }
-
-        // Row 3: Mouse Clicks (4 segmented buttons)
-        let r3 = sy + 128.0;
-        if y >= r3 && y <= r3 + 26.0 {
-            let seg_w = (ctrl_w - 4.0 * 3.0) / 4.0;
-            for (i, &mc) in MouseClickMode::ALL.iter().enumerate() {
-                let bx = ctrl_x + i as f32 * (seg_w + 4.0);
-                if in_rect(x, y, bx, r3, seg_w, 26.0) {
-                    return HitTarget::SettingsMouse(mc);
-                }
-            }
+        if let Some(i) = (0..MouseClickMode::ALL.len()).find(|&i| hit(self.mouse_seg_rect(i))) {
+            return HitTarget::SettingsMouse(MouseClickMode::ALL[i]);
         }
-
-        // Row 4: Custom (+ Sound | Packs Folder)
-        let r4 = sy + 166.0;
-        if y >= r4 && y <= r4 + 26.0 {
-            let half = (ctrl_w - 6.0) * 0.5;
-            if in_rect(x, y, ctrl_x, r4, half, 26.0) {
-                return HitTarget::SettingsImportSound;
-            }
-            if in_rect(x, y, ctrl_x + half + 6.0, r4, half, 26.0) {
-                return HitTarget::SettingsOpenPacks;
-            }
-        }
-
-        // Row 5: Toggles (Startup | Fullscreen | WPM)
-        let r5 = sy + 208.0;
-        if y >= r5 && y <= r5 + 26.0 {
-            let col_w = (sw - 28.0) / 3.0;
-            let x0 = sx + 14.0;
-            if in_rect(x, y, x0, r5, col_w, 26.0) {
-                return HitTarget::SettingsStartup;
-            }
-            if in_rect(x, y, x0 + col_w, r5, col_w, 26.0) {
-                return HitTarget::SettingsAutoPause;
-            }
-            if in_rect(x, y, x0 + col_w * 2.0, r5, col_w, 26.0) {
-                return HitTarget::SettingsShowWpm;
-            }
-        }
-
-        // Row 6: About (Star on GitHub | Buy Me a Coffee)
-        let r6 = sy + 252.0;
-        if y >= r6 && y <= r6 + 28.0 {
-            let half = (ctrl_w - 6.0) * 0.5;
-            if in_rect(x, y, ctrl_x, r6, half, 28.0) {
-                return HitTarget::SettingsStarGithub;
-            }
-            if in_rect(x, y, ctrl_x + half + 6.0, r6, half, 28.0) {
-                return HitTarget::SettingsBuyCoffee;
-            }
-        }
-
-        HitTarget::None
+        [
+            (self.custom_btn_rect(0), HitTarget::SettingsImportSound),
+            (self.custom_btn_rect(1), HitTarget::SettingsOpenPacks),
+            (self.toggle_rect(0), HitTarget::SettingsStartup),
+            (self.toggle_rect(1), HitTarget::SettingsAutoPause),
+            (self.toggle_rect(2), HitTarget::SettingsShowWpm),
+            (self.about_btn_rect(0), HitTarget::SettingsStarGithub),
+            (self.about_btn_rect(1), HitTarget::SettingsBuyCoffee),
+        ]
+        .into_iter()
+        .find_map(|(r, target)| hit(r).then_some(target))
+        .unwrap_or(HitTarget::None)
     }
 
     fn draw_animated_keycap_hero(
@@ -659,14 +659,14 @@ impl ClackUi {
         );
 
         // Gear (Settings) button (rotates smoothly as Settings opens)
-        let gear_x = w - 84.0;
+        let gear_x = self.gear_rect().0;
         let gear_hov = motion.btn_hover[0].value;
         let gear_prs = motion.btn_press[0].value;
         self.draw_icon_btn_anim(c, gear_x, 7.0, 24.0, gear_hov.max(if self.settings_open { 0.8 } else { 0.0 }), gear_prs, false, &p);
         let g_col = lerp_color(p.ink_secondary, if self.settings_open { accent } else { p.ink }, gear_hov.max(if self.settings_open { 1.0 } else { 0.0 }));
         draw_gear_glyph(c, gear_x + 12.0, 19.0 + gear_prs * 0.8, motion.settings_open.value * 1.047, g_col);
 
-        let min_x = w - 58.0;
+        let min_x = self.minimize_rect().0;
         let min_hov = motion.btn_hover[1].value;
         let min_prs = motion.btn_press[1].value;
         self.draw_icon_btn_anim(c, min_x, 7.0, 24.0, min_hov, min_prs, false, &p);
@@ -680,7 +680,7 @@ impl ClackUi {
             lerp_color(p.ink_secondary, p.ink, min_hov),
         );
 
-        let cls_x = w - 32.0;
+        let cls_x = self.close_rect().0;
         let cls_hov = motion.btn_hover[2].value;
         let cls_prs = motion.btn_press[2].value;
         self.draw_icon_btn_anim(c, cls_x, 7.0, 24.0, cls_hov, cls_prs, true, &p);
@@ -694,13 +694,10 @@ impl ClackUi {
         let hero_p = motion.power_at(38.0, 68.0, pcx, pcy, diag);
         let hero_s = motion.surge_at(38.0, 68.0, pcx, pcy, diag);
         let hero_hov = motion.btn_hover[4].value;
-        Self::draw_animated_keycap_hero(c, 16.0, 46.0, 44.0, press, hero_hov, accent, hero_p, hero_s);
+        Self::draw_animated_keycap_hero(c, HERO_RECT.0, HERO_RECT.1, HERO_RECT.2, press, hero_hov, accent, hero_p, hero_s);
 
         // Switch Picker Combobox
-        let pick_x = 68.0;
-        let pick_y = 46.0;
-        let pick_w = 204.0;
-        let pick_h = 44.0;
+        let (pick_x, pick_y, pick_w, pick_h) = PICKER_RECT;
         let pick_hov = motion.btn_hover[3].value.max(if self.dropdown_open { 0.85 } else { 0.0 });
         let pick_prs = motion.btn_press[3].value;
         let pick_p = motion.power_at(pick_x + pick_w * 0.5, pick_y + pick_h * 0.5, pcx, pcy, diag);
@@ -772,7 +769,7 @@ impl ClackUi {
         }
         c.fill_circle(pcx, pcy, 17.5, Color::rgba(0.03, 0.03, 0.035, 0.92));
         let off_ring = if p_hov { Color::rgba(1.0, 1.0, 1.0, 0.24) } else { p.border };
-        let breath = 0.72 + 0.14 * (motion.time * 2.2).sin();
+        let breath = 0.72 + 0.14 * (motion.time * 2.2).sin() as f32;
         let on_ring = accent.with_alpha((breath + if p_hov { 0.22 } else { 0.0 }).clamp(0.0, 1.0));
         c.stroke_circle(pcx, pcy, 17.5, 1.3 + ps * 0.8, energize(off_ring, on_ring, pt, ps));
 
@@ -806,9 +803,7 @@ impl ClackUi {
         self.draw_knob(c, SliderId::Pitch, "Pitch", motion.knob_pitch.value, &pitch_str, true, motion.knob_active[3].value, motion, accent, &p);
 
         // 5. Compact Footer
-        let ty = h - 30.0;
-        let tst_x = 16.0;
-        let tst_w = 82.0;
+        let (tst_x, ty, tst_w, _) = self.test_rect();
         let test_hov = motion.btn_hover[5].value;
         let test_prs = motion.btn_press[5].value;
         let t_off = test_prs * 0.8;
@@ -892,28 +887,30 @@ impl ClackUi {
         }
 
         // Minimize-to-Tray Checkbox
-        let cb_x = w - 154.0;
-        let cb_y = ty + 5.0;
-        let cb_hov = !self.settings_open && in_rect(self.hover_x, self.hover_y, cb_x, ty, 62.0, 24.0);
-        let checked = settings.minimize_to_tray;
-        let cb_p = motion.power_at(cb_x + 7.0, cb_y + 7.0, pcx, pcy, diag);
-        let cb_s = motion.surge_at(cb_x + 7.0, cb_y + 7.0, pcx, pcy, diag);
-        draw_checkbox_anim(c, cb_x, cb_y, motion.cb_anim[0].value, cb_hov, accent, cb_p, cb_s, &p);
-        c.draw_text(
-            "Tray",
-            cb_x + 19.0,
-            ty,
-            40.0,
-            24.0,
-            10.5,
-            FontWeight::Medium,
-            if checked || cb_hov { p.ink_secondary } else { p.ink_muted },
-            TextAlign::Left,
-        );
+        if HAS_TRAY {
+            let cb_x = self.tray_rect().0;
+            let cb_y = ty + 5.0;
+            let cb_hov = !self.settings_open && in_rect(self.hover_x, self.hover_y, self.tray_rect());
+            let checked = settings.minimize_to_tray;
+            let cb_p = motion.power_at(cb_x + 7.0, cb_y + 7.0, pcx, pcy, diag);
+            let cb_s = motion.surge_at(cb_x + 7.0, cb_y + 7.0, pcx, pcy, diag);
+            draw_checkbox_anim(c, cb_x, cb_y, motion.cb_anim[0].value, cb_hov, accent, cb_p, cb_s, &p);
+            c.draw_text(
+                "Tray",
+                cb_x + 19.0,
+                ty,
+                40.0,
+                24.0,
+                10.5,
+                FontWeight::Medium,
+                if checked || cb_hov { p.ink_secondary } else { p.ink_muted },
+                TextAlign::Left,
+            );
+        }
 
         c.draw_text_font(
             FONT_MONO,
-            "Alt+Shift+K",
+            if cfg!(target_os = "macos") { "Opt+Shift+K" } else { "Alt+Shift+K" },
             w - 92.0,
             ty,
             72.0,
@@ -973,7 +970,7 @@ impl ClackUi {
             let list_y = dy + 35.0;
             let list_h = (dh - 39.0).max(0.0);
             let packs = self.filtered_packs();
-            let content_h = packs.len() as f32 * 30.0 + 10.0;
+            let content_h = packs.len() as f32 * DROPDOWN_ROW_H + 10.0;
             let scroll_y = motion.dropdown_scroll_anim.value;
             c.push_clip_round_rect(dx, list_y, dw, list_h, 0.0);
 
@@ -990,8 +987,8 @@ impl ClackUi {
             }
 
             for (idx, pack) in packs.iter().enumerate() {
-                let ry = list_y + 5.0 + idx as f32 * 30.0 - scroll_y;
-                if ry + 30.0 < list_y || ry > list_y + list_h {
+                let ry = list_y + 5.0 + idx as f32 * DROPDOWN_ROW_H - scroll_y;
+                if ry + DROPDOWN_ROW_H < list_y || ry > list_y + list_h {
                     continue;
                 }
                 let is_active = settings.pack_id == pack.id;
@@ -1115,12 +1112,11 @@ impl ClackUi {
             1.0,
             lerp_color(Color::rgba(1.0, 1.0, 1.0, 0.30), accent.with_alpha(0.75), pwr).with_alpha(0.75 * a0),
         );
-        let seg5 = (ctrl_w - 4.0 * 4.0) / 5.0;
         for (i, &lay) in KeyboardLayout::ALL.iter().enumerate() {
-            let bx = ctrl_x + i as f32 * (seg5 + 4.0);
+            let (bx, _, bw, _) = self.layout_seg_rect(i);
             let sel = settings.layout == lay;
-            let hov = in_rect(self.hover_x, self.hover_y, bx, r0, seg5, 26.0);
-            draw_seg_text(c, bx, r0, seg5, 26.0, lay.label(), sel, hov, a0, p);
+            let hov = in_rect(self.hover_x, self.hover_y, (bx, r0, bw, 26.0));
+            draw_seg_text(c, bx, r0, bw, 26.0, lay.label(), sel, hov, a0, p);
         }
 
         let r1 = sy + 52.0;
@@ -1144,12 +1140,11 @@ impl ClackUi {
             1.0,
             lerp_color(Color::rgba(1.0, 1.0, 1.0, 0.30), accent.with_alpha(0.75), pwr).with_alpha(0.75 * a1),
         );
-        let seg4 = (ctrl_w - 4.0 * 3.0) / 4.0;
         for (i, &bm) in BoardMod::ALL.iter().enumerate() {
-            let bx = ctrl_x + i as f32 * (seg4 + 4.0);
+            let (bx, _, bw, _) = self.mod_seg_rect(i);
             let sel = settings.board_mod == bm;
-            let hov = in_rect(self.hover_x, self.hover_y, bx, r1, seg4, 26.0);
-            draw_seg_text(c, bx, r1, seg4, 26.0, bm.label(), sel, hov, a1, p);
+            let hov = in_rect(self.hover_x, self.hover_y, (bx, r1, bw, 26.0));
+            draw_seg_text(c, bx, r1, bw, 26.0, bm.label(), sel, hov, a1, p);
         }
 
         let r2 = sy + 90.0;
@@ -1162,7 +1157,7 @@ impl ClackUi {
             .map(|pk| pk.name.as_str())
             .unwrap_or("Match");
         let stab_sel = settings.stabilizer_pack.is_some();
-        let stab_hov = in_rect(self.hover_x, self.hover_y, ctrl_x, r2, ctrl_w, 26.0);
+        let stab_hov = in_rect(self.hover_x, self.hover_y, (ctrl_x, r2, ctrl_w, 26.0));
         draw_seg_btn(c, ctrl_x, r2, ctrl_w, 26.0, stab_name, stab_sel, stab_hov, accent, pwr, a2, p);
 
         let r3 = sy + 128.0;
@@ -1187,34 +1182,34 @@ impl ClackUi {
             lerp_color(Color::rgba(1.0, 1.0, 1.0, 0.30), accent.with_alpha(0.75), pwr).with_alpha(0.75 * a3),
         );
         for (i, &mc) in MouseClickMode::ALL.iter().enumerate() {
-            let bx = ctrl_x + i as f32 * (seg4 + 4.0);
+            let (bx, _, bw, _) = self.mouse_seg_rect(i);
             let sel = settings.mouse_clicks == mc;
-            let hov = in_rect(self.hover_x, self.hover_y, bx, r3, seg4, 26.0);
-            draw_seg_text(c, bx, r3, seg4, 26.0, mc.label(), sel, hov, a3, p);
+            let hov = in_rect(self.hover_x, self.hover_y, (bx, r3, bw, 26.0));
+            draw_seg_text(c, bx, r3, bw, 26.0, mc.label(), sel, hov, a3, p);
         }
 
         let r4 = sy + 166.0;
         let a4 = row_a(4);
         draw_row_lbl(c, r4, "Custom", a4);
-        let half = (ctrl_w - 6.0) * 0.5;
-        let imp_hov = in_rect(self.hover_x, self.hover_y, ctrl_x, r4, half, 26.0);
-        let dir_hov = in_rect(self.hover_x, self.hover_y, ctrl_x + half + 6.0, r4, half, 26.0);
-        draw_seg_btn(c, ctrl_x, r4, half, 26.0, "+ Sound", false, imp_hov, accent, pwr, a4, p);
-        draw_seg_btn(c, ctrl_x + half + 6.0, r4, half, 26.0, "Packs Folder", false, dir_hov, accent, pwr, a4, p);
+        let (import_x, _, half, _) = self.custom_btn_rect(0);
+        let folder_x = self.custom_btn_rect(1).0;
+        let imp_hov = in_rect(self.hover_x, self.hover_y, (import_x, r4, half, 26.0));
+        let dir_hov = in_rect(self.hover_x, self.hover_y, (folder_x, r4, half, 26.0));
+        draw_seg_btn(c, import_x, r4, half, 26.0, "+ Sound", false, imp_hov, accent, pwr, a4, p);
+        draw_seg_btn(c, folder_x, r4, half, 26.0, "Packs Folder", false, dir_hov, accent, pwr, a4, p);
 
         c.draw_line(sx + 14.0, sy + 200.0, sx + sw - 14.0, sy + 200.0, 1.0, p.hairline.with_alpha(st_a));
 
         let r5 = sy + 208.0;
         let a5 = row_a(5);
-        let col_w = (sw - 28.0) / 3.0;
         let toggles = [
             (settings.launch_at_startup, motion.cb_anim[1].value, "Startup"),
             (settings.auto_pause_fullscreen, motion.cb_anim[2].value, "Fullscreen"),
             (settings.show_wpm, motion.cb_anim[3].value, "WPM"),
         ];
         for (i, &(val, anim_t, label)) in toggles.iter().enumerate() {
-            let tx = sx + 14.0 + i as f32 * col_w;
-            let hov = in_rect(self.hover_x, self.hover_y, tx, r5, col_w, 26.0);
+            let (tx, _, col_w, _) = self.toggle_rect(i);
+            let hov = in_rect(self.hover_x, self.hover_y, (tx, r5, col_w, 26.0));
             draw_checkbox_anim(c, tx, r5 + 6.0, anim_t, hov, accent, pwr * a5, 0.0, p);
             c.draw_text(
                 label,
@@ -1246,10 +1241,10 @@ impl ClackUi {
             p.ink_muted.with_alpha(a6),
             TextAlign::Left,
         );
-        let star_x = ctrl_x;
-        let coffee_x = ctrl_x + half + 6.0;
-        let star_hov = in_rect(self.hover_x, self.hover_y, star_x, r6, half, 28.0);
-        let coffee_hov = in_rect(self.hover_x, self.hover_y, coffee_x, r6, half, 28.0);
+        let star_x = self.about_btn_rect(0).0;
+        let coffee_x = self.about_btn_rect(1).0;
+        let star_hov = in_rect(self.hover_x, self.hover_y, (star_x, r6, half, 28.0));
+        let coffee_hov = in_rect(self.hover_x, self.hover_y, (coffee_x, r6, half, 28.0));
         let star_prs = self.pressed_btn == Some(HitTarget::SettingsStarGithub);
         let coffee_prs = self.pressed_btn == Some(HitTarget::SettingsBuyCoffee);
 
@@ -1329,10 +1324,7 @@ impl ClackUi {
         accent: Color,
         p: &Palette,
     ) {
-        let case_x = 14.0;
-        let case_y = 100.0;
-        let case_w = (self.win_w - 28.0).max(200.0);
-        let case_h = (self.win_h - 238.0).max(110.0);
+        let (case_x, case_y, case_w, case_h) = self.case_rect();
         let (well_x, well_y, well_w, well_h) = self.well_rect;
         let (pcx, pcy) = self.power_center();
         let diag = self.win_diag();
@@ -1409,7 +1401,7 @@ impl ClackUi {
             let kp = motion.power_at(kcx, kcy, pcx, pcy, diag);
             let ks = motion.surge_at(kcx, kcy, pcx, pcy, diag);
             let gl = motion.glow(k.code).clamp(0.0, 1.0) * kp;
-            let hovered = !self.dropdown_open && !self.settings_open && in_rect(self.hover_x, self.hover_y, k.x, k.y, k.w, k.h);
+            let hovered = !self.dropdown_open && !self.settings_open && in_rect(self.hover_x, self.hover_y, (k.x, k.y, k.w, k.h));
             let sink = tr * 2.0 + (1.0 - wave_t) * 3.0;
 
             if tr < 0.85 {
@@ -1560,6 +1552,7 @@ impl ClackUi {
         let (pcx, pcy) = self.power_center();
         let diag = self.win_diag();
         let off_col = p.ink_muted.with_alpha(0.35);
+        let wobble = |speed: f64, phase: f32| (motion.time * speed + f64::from(phase)).sin() as f32;
 
         let mut prev_l = (x, mid_y);
         let mut prev_r = (x, mid_y);
@@ -1573,9 +1566,9 @@ impl ClackUi {
             // Real stereo mixer samples + tiny living idle breath + electric surge crackle
             let sl = motion.wave_l[i].clamp(-1.0, 1.0);
             let sr = motion.wave_r[i].clamp(-1.0, 1.0);
-            let breath_l = 0.032 * seg_p * (motion.time * 4.2 + i as f32 * 0.38).sin();
-            let breath_r = 0.025 * seg_p * (motion.time * 3.1 - i as f32 * 0.31).cos();
-            let crackle = seg_s * 0.52 * (motion.time * 42.0 + i as f32 * 2.7).sin();
+            let breath_l = 0.032 * seg_p * wobble(4.2, i as f32 * 0.38);
+            let breath_r = 0.025 * seg_p * wobble(3.1, std::f32::consts::FRAC_PI_2 - i as f32 * 0.31);
+            let crackle = seg_s * 0.52 * wobble(42.0, i as f32 * 2.7);
 
             let amp_l = (sl * 1.45 * seg_p + breath_l).clamp(-0.95, 0.95);
             let amp_r = (sr * 1.45 * seg_p + breath_r).clamp(-0.95, 0.95);
@@ -1765,7 +1758,6 @@ fn draw_coffee_glyph(c: &mut Canvas<'_>, cx: f32, cy: f32, col: Color) {
     c.draw_line(cx + 0.4, cy - 4.0, cx + 0.9, cy - 5.4, 1.1, col);
 }
 
-#[allow(clippy::too_many_arguments)]
 fn draw_about_btn(
     c: &mut Canvas<'_>,
     x: f32,
@@ -1815,7 +1807,6 @@ fn draw_about_btn(
     icon_col
 }
 
-#[allow(clippy::too_many_arguments)]
 fn draw_seg_text(
     c: &mut Canvas<'_>,
     x: f32,
@@ -1842,7 +1833,6 @@ fn draw_seg_text(
     );
 }
 
-#[allow(clippy::too_many_arguments)]
 fn draw_seg_btn(
     c: &mut Canvas<'_>,
     x: f32,
@@ -1873,7 +1863,7 @@ fn draw_seg_btn(
     };
     c.fill_round_rect(x, y, w, h, 6.0, fill.with_alpha(fill.a * alpha));
     c.stroke_round_rect(x, y, w, h, 6.0, 1.0, border.with_alpha(border.a * alpha));
-    let fg = if selected { p.ink } else if hovered { p.ink } else { p.ink_secondary };
+    let fg = if selected || hovered { p.ink } else { p.ink_secondary };
     c.draw_text(
         label,
         x + 4.0,
@@ -1887,7 +1877,6 @@ fn draw_seg_btn(
     );
 }
 
-#[allow(clippy::too_many_arguments)]
 fn draw_checkbox_anim(
     c: &mut Canvas<'_>,
     x: f32,
@@ -1973,7 +1962,7 @@ fn ease_out_cubic(t: f32) -> f32 {
     1.0 - u * u * u
 }
 
-fn in_rect(px: f32, py: f32, x: f32, y: f32, w: f32, h: f32) -> bool {
+pub fn in_rect(px: f32, py: f32, (x, y, w, h): UiRect) -> bool {
     px >= x && px <= x + w && py >= y && py <= y + h
 }
 

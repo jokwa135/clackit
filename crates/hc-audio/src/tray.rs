@@ -3,10 +3,24 @@
 
 #![allow(unsafe_op_in_unsafe_fn)]
 
-use std::sync::Arc;
+use std::sync::atomic::{AtomicIsize, AtomicU32, Ordering};
+use std::sync::{Arc, OnceLock};
 
 use crossbeam_channel::Sender;
 use parking_lot::RwLock;
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Shell::{
+    NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW, Shell_NotifyIconW,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DispatchMessageW,
+    GetCursorPos, GetMessageW, IDI_APPLICATION, LoadIconW, MF_CHECKED, MF_POPUP, MF_SEPARATOR,
+    MF_STRING, MSG, PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SetForegroundWindow, TPM_BOTTOMALIGN,
+    TPM_LEFTALIGN, TrackPopupMenu, TranslateMessage, WM_APP, WM_COMMAND, WM_DESTROY,
+    WM_LBUTTONUP, WM_RBUTTONUP, WNDCLASSW,
+};
+use windows_core::{PCWSTR, w};
 
 use crate::pack::PackEntry;
 
@@ -28,28 +42,8 @@ pub enum TrayAction {
     Quit,
 }
 
-#[cfg(not(windows))]
-pub fn start_tray(_tx: Sender<TrayAction>, _snap: Arc<RwLock<TraySnapshot>>) {}
-
-#[cfg(windows)]
-mod win_tray {
-use super::*;
-use std::sync::OnceLock;
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
-use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::Shell::{
-    NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW, Shell_NotifyIconW,
-};
-use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DispatchMessageW,
-    GetCursorPos, GetMessageW, IDI_APPLICATION, LoadIconW, MF_CHECKED, MF_POPUP, MF_SEPARATOR,
-    MF_STRING, MSG, PostQuitMessage, RegisterClassW, SetForegroundWindow, TPM_BOTTOMALIGN,
-    TPM_LEFTALIGN, TrackPopupMenu, TranslateMessage, WM_APP, WM_COMMAND, WM_DESTROY,
-    WM_LBUTTONUP, WM_RBUTTONUP, WNDCLASSW,
-};
-use windows_core::PCWSTR;
-
 const WM_TRAY_ICON: u32 = WM_APP + 51;
+const TRAY_ICON_ID: u32 = 1;
 const CMD_SHOW: usize = 2001;
 const CMD_TOGGLE: usize = 2002;
 const CMD_STARTUP: usize = 2003;
@@ -57,6 +51,9 @@ const CMD_QUIT: usize = 2004;
 const CMD_SUPPORT: usize = 2005;
 const CMD_PACK_BASE: usize = 3000;
 
+static TRAY_HWND: AtomicIsize = AtomicIsize::new(0);
+/// Broadcast by Explorer when it (re)starts, which clears every tray icon.
+static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
 static TRAY_TX: OnceLock<Sender<TrayAction>> = OnceLock::new();
 static TRAY_SNAP: OnceLock<Arc<RwLock<TraySnapshot>>> = OnceLock::new();
 
@@ -76,6 +73,10 @@ unsafe extern "system" fn tray_wnd_proc(
     wp: WPARAM,
     lp: LPARAM,
 ) -> LRESULT {
+    if msg != 0 && msg == TASKBAR_CREATED.load(Ordering::Relaxed) {
+        add_icon(hwnd);
+        return LRESULT(0);
+    }
     match msg {
         WM_TRAY_ICON => {
             let ev = (lp.0 as u32) & 0xFFFF;
@@ -168,6 +169,41 @@ unsafe fn show_menu(hwnd: HWND) {
     let _ = DestroyMenu(menu);
 }
 
+unsafe fn add_icon(hwnd: HWND) {
+    let hinst = GetModuleHandleW(None).unwrap_or_default();
+    let icon = LoadIconW(Some(hinst.into()), PCWSTR(std::ptr::without_provenance(1)))
+        .or_else(|_| LoadIconW(None, IDI_APPLICATION))
+        .unwrap_or_default();
+    let mut nid = NOTIFYICONDATAW {
+        cbSize: size_of::<NOTIFYICONDATAW>() as u32,
+        hWnd: hwnd,
+        uID: TRAY_ICON_ID,
+        uFlags: NIF_ICON | NIF_MESSAGE | NIF_TIP,
+        uCallbackMessage: WM_TRAY_ICON,
+        hIcon: icon,
+        ..Default::default()
+    };
+    for (dst, src) in nid.szTip.iter_mut().zip("CLACKit".encode_utf16()) {
+        *dst = src;
+    }
+    let _ = Shell_NotifyIconW(NIM_ADD, &nid);
+}
+
+/// Removes the tray icon right away. Otherwise it lingers after exit until the mouse passes over it.
+pub fn remove_tray_icon() {
+    let hwnd = TRAY_HWND.swap(0, Ordering::Relaxed);
+    if hwnd != 0 {
+        let nid = NOTIFYICONDATAW {
+            cbSize: size_of::<NOTIFYICONDATAW>() as u32,
+            hWnd: HWND(hwnd as *mut _),
+            uID: TRAY_ICON_ID,
+            ..Default::default()
+        };
+        // SAFETY: `nid` is fully initialized and only identifies the icon to delete.
+        let _ = unsafe { Shell_NotifyIconW(NIM_DELETE, &nid) };
+    }
+}
+
 pub fn start_tray(tx: Sender<TrayAction>, snap: Arc<RwLock<TraySnapshot>>) {
     let _ = TRAY_TX.set(tx);
     let _ = TRAY_SNAP.set(snap);
@@ -201,32 +237,15 @@ pub fn start_tray(tx: Sender<TrayAction>, snap: Arc<RwLock<TraySnapshot>>) {
                 return;
             };
 
-            let icon = LoadIconW(Some(hinst.into()), PCWSTR(1 as *const u16))
-                .or_else(|_| LoadIconW(None, IDI_APPLICATION))
-                .unwrap_or_default();
-            let mut nid = NOTIFYICONDATAW {
-                cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
-                hWnd: hwnd,
-                uID: 1,
-                uFlags: NIF_ICON | NIF_MESSAGE | NIF_TIP,
-                uCallbackMessage: WM_TRAY_ICON,
-                hIcon: icon,
-                ..Default::default()
-            };
-            for (dst, src) in nid.szTip.iter_mut().zip("CLACKit".encode_utf16()) {
-                *dst = src;
-            }
-            let _ = Shell_NotifyIconW(NIM_ADD, &nid);
+            TRAY_HWND.store(hwnd.0 as isize, Ordering::Relaxed);
+            TASKBAR_CREATED.store(RegisterWindowMessageW(w!("TaskbarCreated")), Ordering::Relaxed);
+            add_icon(hwnd);
 
             let mut msg = MSG::default();
             while GetMessageW(&mut msg, None, 0, 0).as_bool() {
                 let _ = TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
-            let _ = Shell_NotifyIconW(NIM_DELETE, &nid);
+            remove_tray_icon();
         });
 }
-}
-
-#[cfg(windows)]
-pub use win_tray::start_tray;

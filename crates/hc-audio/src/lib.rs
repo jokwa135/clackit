@@ -5,4 +5,5 @@ pub mod ipc;
 pub mod mixer;
 pub mod pack;
 pub mod settings;
+#[cfg(windows)]
 pub mod tray;

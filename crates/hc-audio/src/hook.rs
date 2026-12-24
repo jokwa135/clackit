@@ -1,25 +1,20 @@
-//! Global low-level Windows keyboard hook (`WH_KEYBOARD_LL`).
-//! Maps virtual key / scan codes to standard DOM key names, filters OS auto-repeat,
-//! emits key-down / key-up triggers directly to the audio engine, and handles `Alt+Shift+K`.
+//! Global key and mouse-button listeners. Each platform maps its key codes to DOM key names,
+//! filters auto-repeat, triggers the audio engine directly, and handles `Alt+Shift+K`.
+//! This file holds the Windows hooks (`WH_KEYBOARD_LL`, `WH_MOUSE_LL`) and what the others share.
 
 #![allow(unsafe_op_in_unsafe_fn)]
 
-#[cfg(windows)]
 use std::collections::HashSet;
 use std::sync::Arc;
-#[cfg(windows)]
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crossbeam_channel::Sender;
-#[cfg(windows)]
 use parking_lot::Mutex;
 #[cfg(windows)]
 use windows::Win32::Foundation::{HINSTANCE, LPARAM, LRESULT, WPARAM};
 #[cfg(windows)]
 use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
-use std::sync::atomic::AtomicBool;
-#[cfg(windows)]
-use std::sync::atomic::Ordering;
 #[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, DispatchMessageW, GetMessageW, KBDLLHOOKSTRUCT, LLKHF_EXTENDED, MSG,
@@ -30,10 +25,75 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use crate::mixer::AudioEngine;
 
+#[cfg(all(not(windows), not(target_os = "macos")))]
+#[path = "hook/linux.rs"]
+mod unix_input;
+#[cfg(target_os = "macos")]
+#[path = "hook/macos.rs"]
+mod unix_input;
+
 #[derive(Clone, Copy, Debug)]
 pub enum HookEvent {
     Key { code: &'static str, down: bool },
     ToggleHotkey,
+    /// The system does not let the app hear keys from other apps yet.
+    #[cfg(not(windows))]
+    PermissionNeeded,
+}
+
+/// What the macOS and Linux listeners share: held keys, the pause shortcut, and mouse clicks.
+#[cfg(not(windows))]
+struct UnixHook {
+    engine: Arc<AudioEngine>,
+    tx: Sender<HookEvent>,
+    held: Mutex<HashSet<&'static str>>,
+}
+
+#[cfg(not(windows))]
+static MOUSE_ACTIVE: OnceLock<Arc<AtomicBool>> = OnceLock::new();
+
+#[cfg(not(windows))]
+impl UnixHook {
+    fn key(&self, code: &'static str, down: bool) {
+        let toggle = {
+            let mut held = self.held.lock();
+            // Nothing changed: an auto-repeat, or the release of a key that was never seen
+            let changed = if down { held.insert(code) } else { held.remove(code) };
+            if !changed {
+                return;
+            }
+            let any = |a, b| held.contains(a) || held.contains(b);
+            down && code == "KeyK" && any("AltLeft", "AltRight") && any("ShiftLeft", "ShiftRight")
+        };
+        if toggle {
+            let _ = self.tx.send(HookEvent::ToggleHotkey);
+            return;
+        }
+        self.engine.play_key(code, down);
+        let _ = self.tx.send(HookEvent::Key { code, down });
+    }
+
+    fn mouse(&self, right: bool, down: bool) {
+        if MOUSE_ACTIVE.get().is_some_and(|a| a.load(Ordering::Relaxed)) {
+            self.engine.play_mouse_click(right, down);
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn is_held(&self, code: &str) -> bool {
+        self.held.lock().contains(code)
+    }
+}
+
+/// Listens for keys, and for mouse buttons once [`start_mouse_hook`] has been called.
+#[cfg(not(windows))]
+pub fn start_keyboard_hook(engine: Arc<AudioEngine>, tx: Sender<HookEvent>) {
+    unix_input::start(Arc::new(UnixHook { engine, tx, held: Mutex::new(HashSet::new()) }));
+}
+
+#[cfg(not(windows))]
+pub fn start_mouse_hook(_engine: Arc<AudioEngine>, active: Arc<AtomicBool>) {
+    let _ = MOUSE_ACTIVE.set(active);
 }
 
 #[cfg(windows)]
@@ -41,17 +101,20 @@ struct HookContext {
     engine: Arc<AudioEngine>,
     tx: Sender<HookEvent>,
     held: Mutex<HashSet<&'static str>>,
+    on_screenshot_key: fn(),
 }
 
 #[cfg(windows)]
 static HOOK_CTX: OnceLock<HookContext> = OnceLock::new();
 
+/// `on_screenshot_key` runs before Windows sees `PrintScreen` or `Win+Shift+S`.
 #[cfg(windows)]
-pub fn start_keyboard_hook(engine: Arc<AudioEngine>, tx: Sender<HookEvent>) {
+pub fn start_keyboard_hook(engine: Arc<AudioEngine>, tx: Sender<HookEvent>, on_screenshot_key: fn()) {
     let _ = HOOK_CTX.set(HookContext {
         engine,
         tx,
         held: Mutex::new(HashSet::new()),
+        on_screenshot_key,
     });
 
     let _ = std::thread::Builder::new()
@@ -88,17 +151,21 @@ unsafe extern "system" fn ll_keyboard_proc(code: i32, wp: WPARAM, lp: LPARAM) ->
             let extended = (kb.flags.0 & LLKHF_EXTENDED.0) != 0;
             if let Some(key_code) = vk_to_dom_code(kb.vkCode, extended) {
                 if is_down {
+                    let pressed = |vk: i32| (GetAsyncKeyState(vk) as u16 & 0x8000) != 0;
+                    let snip_chord = kb.vkCode == 0x53
+                        && pressed(0x10)
+                        && (pressed(0x5B) || pressed(0x5C));
+                    if kb.vkCode == 0x2C || snip_chord {
+                        (ctx.on_screenshot_key)();
+                    }
+
                     // Check Alt+Shift+K global pause/resume toggle
-                    if kb.vkCode == 0x4B {
-                        let alt = (GetAsyncKeyState(0x12) as u16 & 0x8000) != 0;
-                        let shift = (GetAsyncKeyState(0x10) as u16 & 0x8000) != 0;
-                        if alt && shift {
-                            let is_new = ctx.held.lock().insert(key_code);
-                            if is_new {
-                                let _ = ctx.tx.try_send(HookEvent::ToggleHotkey);
-                            }
-                            return CallNextHookEx(None, code, wp, lp);
+                    if kb.vkCode == 0x4B && pressed(0x12) && pressed(0x10) {
+                        let is_new = ctx.held.lock().insert(key_code);
+                        if is_new {
+                            let _ = ctx.tx.try_send(HookEvent::ToggleHotkey);
                         }
+                        return CallNextHookEx(None, code, wp, lp);
                     }
 
                     let is_new = ctx.held.lock().insert(key_code);
@@ -285,180 +352,4 @@ unsafe extern "system" fn ll_mouse_proc(code: i32, wp: WPARAM, lp: LPARAM) -> LR
         }
     }
     CallNextHookEx(None, code, wp, lp)
-}
-
-#[cfg(not(windows))]
-pub fn start_mouse_hook(_engine: Arc<AudioEngine>, _active: Arc<std::sync::atomic::AtomicBool>) {}
-
-#[cfg(target_os = "macos")]
-pub fn start_keyboard_hook(engine: Arc<AudioEngine>, tx: Sender<HookEvent>) {
-    macos_hook::start(engine, tx);
-}
-
-#[cfg(all(not(windows), not(target_os = "macos")))]
-pub fn start_keyboard_hook(_engine: Arc<AudioEngine>, _tx: Sender<HookEvent>) {}
-
-#[cfg(target_os = "macos")]
-mod macos_hook {
-    use std::collections::HashSet;
-    use std::ffi::c_void;
-    use std::sync::{Arc, OnceLock};
-
-    use crossbeam_channel::Sender;
-    use parking_lot::Mutex;
-
-    use super::HookEvent;
-    use crate::mixer::AudioEngine;
-
-    type CFMachPortRef = *mut c_void;
-    type CFRunLoopSourceRef = *mut c_void;
-    type CFRunLoopRef = *mut c_void;
-    type CFStringRef = *const c_void;
-    type CGEventTapProxy = *mut c_void;
-    type CGEventRef = *mut c_void;
-    type CGEventType = u32;
-    type CGEventMask = u64;
-
-    const K_CG_SESSION_EVENT_TAP: u32 = 1;
-    const K_CG_HEAD_INSERT_EVENT_TAP: u32 = 0;
-    const K_CG_EVENT_TAP_OPTION_LISTEN_ONLY: u32 = 1;
-    const K_CG_EVENT_KEY_DOWN: u32 = 10;
-    const K_CG_EVENT_KEY_UP: u32 = 11;
-    const K_CG_EVENT_FLAGS_CHANGED: u32 = 12;
-    const K_CG_KEYBOARD_EVENT_KEYCODE: u32 = 9;
-    const K_CG_EVENT_FLAG_MASK_SHIFT: u64 = 0x0002_0000;
-    const K_CG_EVENT_FLAG_MASK_ALTERNATE: u64 = 0x0008_0000;
-
-    #[link(name = "ApplicationServices", kind = "framework")]
-    unsafe extern "C" {
-        fn CGEventTapCreate(
-            tap: u32,
-            place: u32,
-            options: u32,
-            events_of_interest: CGEventMask,
-            callback: extern "C" fn(CGEventTapProxy, CGEventType, CGEventRef, *mut c_void) -> CGEventRef,
-            user_info: *mut c_void,
-        ) -> CFMachPortRef;
-        fn CGEventTapEnable(tap: CFMachPortRef, enable: bool);
-        fn CGEventGetIntegerValueField(event: CGEventRef, field: u32) -> i64;
-        fn CGEventGetFlags(event: CGEventRef) -> u64;
-    }
-
-    #[link(name = "CoreFoundation", kind = "framework")]
-    unsafe extern "C" {
-        static kCFRunLoopCommonModes: CFStringRef;
-        fn CFMachPortCreateRunLoopSource(
-            allocator: *const c_void,
-            port: CFMachPortRef,
-            order: isize,
-        ) -> CFRunLoopSourceRef;
-        fn CFRunLoopGetCurrent() -> CFRunLoopRef;
-        fn CFRunLoopAddSource(rl: CFRunLoopRef, source: CFRunLoopSourceRef, mode: CFStringRef);
-        fn CFRunLoopRun();
-    }
-
-    struct MacHookCtx {
-        engine: Arc<AudioEngine>,
-        tx: Sender<HookEvent>,
-        held: Mutex<HashSet<&'static str>>,
-    }
-
-    static MAC_CTX: OnceLock<MacHookCtx> = OnceLock::new();
-
-    pub fn start(engine: Arc<AudioEngine>, tx: Sender<HookEvent>) {
-        let _ = MAC_CTX.set(MacHookCtx {
-            engine,
-            tx,
-            held: Mutex::new(HashSet::new()),
-        });
-        let _ = std::thread::Builder::new()
-            .name("hc-macos-kbd".into())
-            .spawn(|| unsafe {
-                let mask: CGEventMask = (1u64 << K_CG_EVENT_KEY_DOWN)
-                    | (1u64 << K_CG_EVENT_KEY_UP)
-                    | (1u64 << K_CG_EVENT_FLAGS_CHANGED);
-                let tap = CGEventTapCreate(
-                    K_CG_SESSION_EVENT_TAP,
-                    K_CG_HEAD_INSERT_EVENT_TAP,
-                    K_CG_EVENT_TAP_OPTION_LISTEN_ONLY,
-                    mask,
-                    event_tap_cb,
-                    std::ptr::null_mut(),
-                );
-                if tap.is_null() {
-                    log::warn!("CGEventTapCreate returned null (grant Accessibility permission in System Settings)");
-                    return;
-                }
-                let src = CFMachPortCreateRunLoopSource(std::ptr::null(), tap, 0);
-                if src.is_null() {
-                    return;
-                }
-                let rl = CFRunLoopGetCurrent();
-                CFRunLoopAddSource(rl, src, kCFRunLoopCommonModes);
-                CGEventTapEnable(tap, true);
-                CFRunLoopRun();
-            });
-    }
-
-    extern "C" fn event_tap_cb(
-        _proxy: CGEventTapProxy,
-        ev_type: CGEventType,
-        event: CGEventRef,
-        _user_info: *mut c_void,
-    ) -> CGEventRef {
-        if let Some(ctx) = MAC_CTX.get() {
-            let keycode = unsafe { CGEventGetIntegerValueField(event, K_CG_KEYBOARD_EVENT_KEYCODE) } as u16;
-            let flags = unsafe { CGEventGetFlags(event) };
-            let code = mac_keycode_to_code(keycode);
-            match ev_type {
-                K_CG_EVENT_KEY_DOWN => {
-                    if keycode == 0x28
-                        && (flags & K_CG_EVENT_FLAG_MASK_ALTERNATE) != 0
-                        && (flags & K_CG_EVENT_FLAG_MASK_SHIFT) != 0
-                    {
-                        let _ = ctx.tx.try_send(HookEvent::ToggleHotkey);
-                        return event;
-                    }
-                    let mut held = ctx.held.lock();
-                    if held.insert(code) {
-                        drop(held);
-                        ctx.engine.play_key(code, true);
-                        let _ = ctx.tx.try_send(HookEvent::Key { code, down: true });
-                    }
-                }
-                K_CG_EVENT_KEY_UP => {
-                    let mut held = ctx.held.lock();
-                    if held.remove(code) {
-                        drop(held);
-                        ctx.engine.play_key(code, false);
-                        let _ = ctx.tx.try_send(HookEvent::Key { code, down: false });
-                    }
-                }
-                _ => {}
-            }
-        }
-        event
-    }
-
-    fn mac_keycode_to_code(kc: u16) -> &'static str {
-        match kc {
-            0x00 => "KeyA", 0x01 => "KeyS", 0x02 => "KeyD", 0x03 => "KeyF",
-            0x04 => "KeyH", 0x05 => "KeyG", 0x06 => "KeyZ", 0x07 => "KeyX",
-            0x08 => "KeyC", 0x09 => "KeyV", 0x0B => "KeyB", 0x0C => "KeyQ",
-            0x0D => "KeyW", 0x0E => "KeyE", 0x0F => "KeyR", 0x10 => "KeyY",
-            0x11 => "KeyT", 0x12 => "Digit1", 0x13 => "Digit2", 0x14 => "Digit3",
-            0x15 => "Digit4", 0x16 => "Digit6", 0x17 => "Digit5", 0x18 => "Equal",
-            0x19 => "Digit9", 0x1A => "Digit7", 0x1B => "Minus", 0x1C => "Digit8",
-            0x1D => "Digit0", 0x1E => "BracketRight", 0x1F => "KeyO", 0x20 => "KeyU",
-            0x21 => "BracketLeft", 0x22 => "KeyI", 0x23 => "KeyP", 0x24 => "Enter",
-            0x25 => "KeyL", 0x26 => "KeyJ", 0x27 => "Quote", 0x28 => "KeyK",
-            0x29 => "Semicolon", 0x2A => "Backslash", 0x2B => "Comma", 0x2C => "Slash",
-            0x2D => "KeyN", 0x2E => "KeyM", 0x2F => "Period", 0x30 => "Tab",
-            0x31 => "Space", 0x32 => "Backquote", 0x33 => "Backspace", 0x35 => "Escape",
-            0x37 => "MetaLeft", 0x38 => "ShiftLeft", 0x39 => "CapsLock",
-            0x3A => "AltLeft", 0x3B => "ControlLeft", 0x3C => "ShiftRight",
-            0x3D => "AltRight", 0x3E => "ControlRight",
-            _ => "default",
-        }
-    }
 }

@@ -1,19 +1,22 @@
-//! Native macOS (and non-Windows) standalone CLACKit runner using
-//! `winit` + `softbuffer` + `hc_glass::d2d::SkiaRenderer` + `hc_audio`.
+//! The macOS and Linux app: `winit` window, software-rendered with `SkiaRenderer`.
 
 use std::num::NonZeroU32;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, Sender, unbounded};
-use hc_audio::custom::all_pack_entries;
-use hc_audio::hook::{HookEvent, start_keyboard_hook};
+use hc_audio::custom::{all_pack_entries, import_single_sound};
+use hc_audio::hook::{HookEvent, start_keyboard_hook, start_mouse_hook};
 use hc_audio::ipc::{IpcCommand, start_rpc_server};
 use hc_audio::mixer::{AudioEngine, WAVE_SLOTS};
-use hc_audio::pack::{PACKS, SwitchCategory};
-use hc_audio::settings::{KeyboardLayout, Settings, default_data_dir};
+use hc_audio::pack::{PACKS, PackEntry, SwitchCategory};
+use hc_audio::settings::{
+    KeyboardLayout, MouseClickMode, Settings, TRAY_ARG, custom_packs_dir, default_data_dir,
+    is_launch_at_startup, set_launch_at_startup,
+};
 use hc_glass::d2d::{Color, SkiaRenderer};
 use parking_lot::RwLock;
 use serde_json::json;
@@ -22,15 +25,34 @@ use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
-use winit::window::{Window, WindowAttributes, WindowId};
+use winit::window::{ResizeDirection, Window, WindowAttributes, WindowId};
 
 use crate::motion::MotionState;
-use crate::ui::{ClackUi, FilterTab, HitTarget, SliderId, WIN_RADIUS};
+use crate::ui::{
+    ClackUi, FilterTab, HitTarget, MAX_WIN_H, MAX_WIN_W, ResizeEdge, SliderId, WIN_RADIUS,
+};
+use crate::unix_platform::{
+    FullscreenProbe, open_target, pick_audio_file, show_error, show_error_blocking,
+};
+
+const ACTIVE_FRAME: Duration = Duration::from_millis(16);
+const IDLE_FRAME: Duration = Duration::from_millis(33);
+const HIDDEN_FRAME: Duration = Duration::from_millis(100);
+/// Dragging a knob changes settings on every mouse move, so those are saved after a short pause.
+const SAVE_DELAY: Duration = Duration::from_millis(400);
+
+#[cfg(target_os = "macos")]
+const PERMISSION_HELP: &str = "CLACKit can't hear your keyboard yet.\n\nOpen System Settings > Privacy & Security > Input Monitoring and turn on CLACKit. If it stays silent, quit and reopen the app.";
+#[cfg(not(target_os = "macos"))]
+const PERMISSION_HELP: &str = "Wayland doesn't let CLACKit hear keys typed in other apps.\n\nTo allow it, run this in a terminal, then log out and back in:\nsudo usermod -aG input $USER";
+
+static IMPORT_BUSY: AtomicBool = AtomicBool::new(false);
 
 enum AppEvent {
     Hook(HookEvent),
     Ipc(IpcCommand),
     DemoKey { code: &'static str, down: bool },
+    CustomImported(PackEntry),
 }
 
 fn parse_data_dir() -> PathBuf {
@@ -49,6 +71,10 @@ struct MacApp {
     data_dir: PathBuf,
     settings: Arc<RwLock<Settings>>,
     engine: Arc<AudioEngine>,
+    mouse_active: Arc<AtomicBool>,
+    fullscreen: FullscreenProbe,
+    last_fullscreen_check: Instant,
+    save_due: Option<Instant>,
     ui: ClackUi,
     motion: MotionState,
     events_tx: Sender<AppEvent>,
@@ -63,10 +89,10 @@ struct MacApp {
 }
 
 impl MacApp {
-    fn new() -> Self {
+    fn new() -> anyhow::Result<Self> {
         let data_dir = parse_data_dir();
-        let initial_settings = Settings::load(&data_dir);
-        let settings = Arc::new(RwLock::new(initial_settings.clone()));
+        let mut initial_settings = Settings::load(&data_dir);
+        initial_settings.launch_at_startup = is_launch_at_startup();
         let packs = all_pack_entries(&data_dir);
         let engine = AudioEngine::start(
             &data_dir,
@@ -79,13 +105,18 @@ impl MacApp {
             initial_settings.pitch,
             initial_settings.board_mod,
             initial_settings.mouse_clicks,
-        )
-        .expect("Failed to start audio engine");
+        )?;
+        // The saved packs may have been deleted since the last run
+        initial_settings.pack_id = engine.active_pack_id();
+        initial_settings.stabilizer_pack = engine.stabilizer_pack_id();
+        let settings = Arc::new(RwLock::new(initial_settings.clone()));
 
         let (events_tx, events_rx) = unbounded::<AppEvent>();
 
         let (hook_tx, hook_rx) = unbounded::<HookEvent>();
         start_keyboard_hook(engine.clone(), hook_tx);
+        let mouse_active = Arc::new(AtomicBool::new(initial_settings.mouse_clicks != MouseClickMode::Off));
+        start_mouse_hook(engine.clone(), mouse_active.clone());
         let ev_hook = events_tx.clone();
         std::thread::spawn(move || {
             while let Ok(h) = hook_rx.recv() {
@@ -120,8 +151,8 @@ impl MacApp {
             .unwrap_or(PACKS[0].stem_rgba);
         let (def_w, def_h) = initial_settings.layout.default_size();
         let (min_w, min_h) = initial_settings.layout.min_size();
-        let w = initial_settings.window_w.unwrap_or(def_w).clamp(min_w, 1100.0);
-        let h = initial_settings.window_h.unwrap_or(def_h).clamp(min_h, 760.0);
+        let w = initial_settings.window_w.unwrap_or(def_w).clamp(min_w, MAX_WIN_W);
+        let h = initial_settings.window_h.unwrap_or(def_h).clamp(min_h, MAX_WIN_H);
         let mut motion = MotionState::new(
             Color::from_rgba_u32(init_rgba),
             initial_settings.enabled,
@@ -136,11 +167,17 @@ impl MacApp {
         let (tx0, _, tw0, _) = ui.tab_rect_in(0);
         motion.tab_pill_x.snap(tx0);
         motion.tab_pill_w.snap(tw0);
+        motion.snap_checkboxes(&initial_settings);
+        motion.move_settings_pills(&ui, &initial_settings, true);
 
-        Self {
+        Ok(Self {
             data_dir,
             settings,
             engine,
+            mouse_active,
+            fullscreen: FullscreenProbe::new(),
+            last_fullscreen_check: Instant::now(),
+            save_due: None,
             ui,
             motion,
             events_tx,
@@ -152,12 +189,29 @@ impl MacApp {
             pressed_key: None,
             last_frame: Instant::now(),
             last_cursor: (-100.0, -100.0),
+        })
+    }
+
+    fn save_settings(&mut self) {
+        self.save_due = None;
+        let s = self.settings.read().clone();
+        if let Err(e) = s.save(&self.data_dir) {
+            log::error!("could not save settings: {e:#}");
         }
     }
 
-    fn save_settings(&self) {
-        let s = self.settings.read().clone();
-        let _ = s.save(&self.data_dir);
+    fn move_settings_pills(&mut self, snap: bool) {
+        self.motion.move_settings_pills(&self.ui, &self.settings.read(), snap);
+    }
+
+    fn audition_space(&mut self) {
+        self.motion.on_key("Space", true, Some((0.5, 0.86)));
+        self.engine.trigger_internal("Space", true);
+        let tx = self.events_tx.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(80));
+            let _ = tx.send(AppEvent::DemoKey { code: "Space", down: false });
+        });
     }
 
     fn toggle_enabled(&mut self) {
@@ -179,22 +233,101 @@ impl MacApp {
     }
 
     fn select_pack(&mut self, id: &str, audition: bool) {
-        if self.engine.set_pack(id).is_ok() {
-            self.settings.write().pack_id = id.to_string();
-            self.save_settings();
-            if let Some(meta) = self.ui.find_pack(id) {
-                self.motion.set_stem_target(Color::from_rgba_u32(meta.stem_rgba));
-            }
+        if let Err(e) = self.engine.set_pack(id) {
             if audition {
-                self.motion.on_key("Space", true, Some((0.5, 0.86)));
-                self.engine.trigger_internal("Space", true);
-                let tx = self.events_tx.clone();
-                std::thread::spawn(move || {
-                    std::thread::sleep(Duration::from_millis(80));
-                    let _ = tx.send(AppEvent::DemoKey { code: "Space", down: false });
-                });
+                show_error(format!("Could not load this sound pack.\n\n{e:#}"));
+            } else {
+                log::warn!("could not load pack {id}: {e:#}");
             }
+            return;
         }
+        self.settings.write().pack_id = id.to_string();
+        self.save_settings();
+        if let Some(meta) = self.ui.find_pack(id) {
+            self.motion.set_stem_target(Color::from_rgba_u32(meta.stem_rgba));
+        }
+        if audition {
+            self.audition_space();
+        }
+    }
+
+    fn set_stabilizer_pack(&mut self, next: Option<String>) {
+        if self.engine.set_stabilizer_pack(next.as_deref()).is_ok() {
+            self.settings.write().stabilizer_pack = next;
+            self.save_settings();
+            self.audition_space();
+        }
+    }
+
+    fn step_stabilizer(&mut self, step: isize) {
+        let next = self.ui.step_stabilizer(self.settings.read().stabilizer_pack.as_deref(), step);
+        self.set_stabilizer_pack(next);
+    }
+
+    fn set_mouse_mode(&mut self, mode: MouseClickMode) {
+        self.settings.write().mouse_clicks = mode;
+        self.engine.set_mouse_mode(mode);
+        self.mouse_active.store(mode != MouseClickMode::Off, Ordering::Relaxed);
+        self.move_settings_pills(false);
+        self.save_settings();
+        if mode != MouseClickMode::Off {
+            self.engine.play_mouse_click(false, true);
+        }
+    }
+
+    fn toggle_startup(&mut self) {
+        let next = !self.settings.read().launch_at_startup;
+        match set_launch_at_startup(next) {
+            Ok(()) => {
+                self.settings.write().launch_at_startup = next;
+                self.save_settings();
+            }
+            Err(e) => show_error(format!("Could not change the startup setting.\n\n{e:#}")),
+        }
+    }
+
+    fn toggle_auto_pause(&mut self) {
+        let on = {
+            let mut s = self.settings.write();
+            s.auto_pause_fullscreen = !s.auto_pause_fullscreen;
+            s.auto_pause_fullscreen
+        };
+        if !on {
+            self.set_fullscreen_paused(false);
+        }
+        self.save_settings();
+    }
+
+    fn set_fullscreen_paused(&mut self, paused: bool) {
+        self.engine.set_fullscreen_paused(paused);
+        self.ui.fullscreen_paused = paused;
+    }
+
+    fn import_sound(&self) {
+        if IMPORT_BUSY.swap(true, Ordering::Relaxed) {
+            return;
+        }
+        let data_dir = self.data_dir.clone();
+        let tx = self.events_tx.clone();
+        std::thread::spawn(move || {
+            let imported = pick_audio_file().and_then(|path| match path {
+                Some(path) => import_single_sound(&path, &data_dir).map(Some),
+                None => Ok(None),
+            });
+            match imported {
+                Ok(Some(entry)) => drop(tx.send(AppEvent::CustomImported(entry))),
+                Ok(None) => {}
+                Err(e) => show_error(format!("Could not import that sound.\n\n{e:#}")),
+            }
+            IMPORT_BUSY.store(false, Ordering::Relaxed);
+        });
+    }
+
+    fn open_packs_folder(&mut self) {
+        let dir = custom_packs_dir(&self.data_dir);
+        let _ = std::fs::create_dir_all(&dir);
+        open_target(&dir);
+        self.ui.packs = all_pack_entries(&self.data_dir);
     }
 
     fn set_layout(&mut self, layout: KeyboardLayout) {
@@ -209,6 +342,7 @@ impl MacApp {
         if let Some(w) = &self.window {
             let _ = w.request_inner_size(LogicalSize::new(nw as f64, nh as f64));
         }
+        self.move_settings_pills(false);
         self.save_settings();
     }
 
@@ -248,7 +382,7 @@ impl MacApp {
                 self.motion.knob_pitch.set((snapped / 0.30) + 0.5);
             }
         }
-        self.save_settings();
+        self.save_due = Some(Instant::now() + SAVE_DELAY);
     }
 
     fn start_demo(&self) {
@@ -266,6 +400,14 @@ impl MacApp {
                     self.motion.on_key(code, down, pos);
                 }
                 AppEvent::Hook(HookEvent::ToggleHotkey) => self.toggle_enabled(),
+                AppEvent::Hook(HookEvent::PermissionNeeded) => show_error(PERMISSION_HELP.into()),
+                AppEvent::CustomImported(entry) => {
+                    self.ui.packs = all_pack_entries(&self.data_dir);
+                    self.ui.filter = FilterTab::Category(SwitchCategory::Custom);
+                    self.ui.settings_open = false;
+                    self.motion.settings_open.set(0.0);
+                    self.select_pack(&entry.id, true);
+                }
                 AppEvent::DemoKey { code, down } => {
                     let pos = self.ui.key_plate_pos(code);
                     self.motion.on_key(code, down, pos);
@@ -316,6 +458,8 @@ impl MacApp {
         let mut wl = [0.0f32; WAVE_SLOTS];
         let mut wr = [0.0f32; WAVE_SLOTS];
         self.engine.copy_wave(&mut wl, &mut wr);
+        let dragging = self.dragging_knob.map(|(id, ..)| id);
+        self.motion.follow_ui(&self.ui, &self.settings.read(), dragging);
         self.motion.tick(dt, &wl, &wr);
 
         let scale = window.scale_factor() as f32;
@@ -343,7 +487,7 @@ impl MacApp {
             let _ = surface.resize(nw, nh);
             if let Ok(mut buf) = surface.buffer_mut() {
                 let src = self.renderer.pixmap.data();
-                for (dst, px) in buf.iter_mut().zip(src.chunks_exact(4)) {
+                for (dst, px) in buf.iter_mut().zip(src.as_chunks::<4>().0) {
                     let r = px[0] as u32;
                     let g = px[1] as u32;
                     let b = px[2] as u32;
@@ -369,16 +513,50 @@ impl ApplicationHandler for MacApp {
         let window = Rc::new(event_loop.create_window(attrs).expect("create_window failed"));
         let ctx = Context::new(window.clone()).expect("softbuffer context failed");
         let surface = Surface::new(&ctx, window.clone()).expect("softbuffer surface failed");
+        if std::env::args().any(|a| a == TRAY_ARG) {
+            window.set_minimized(true);
+        }
         self.window = Some(window);
         self.surface = Some(surface);
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         self.drain_events(event_loop);
-        if let Some(w) = &self.window {
-            w.request_redraw();
+        let now = Instant::now();
+        if self.save_due.is_some_and(|t| now >= t) {
+            self.save_settings();
         }
-        event_loop.set_control_flow(ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(16)));
+        if now.duration_since(self.last_fullscreen_check) >= Duration::from_millis(500) {
+            self.last_fullscreen_check = now;
+            if self.settings.read().auto_pause_fullscreen {
+                let paused = self.fullscreen.is_active();
+                self.set_fullscreen_paused(paused);
+            }
+        }
+
+        let shown = self.window.as_ref().filter(|w| {
+            !w.is_minimized().unwrap_or(false) && w.is_visible().unwrap_or(true)
+        });
+        let frame = match shown {
+            None => HIDDEN_FRAME,
+            Some(_) if self.motion.active || self.engine.is_demo_playing() => ACTIVE_FRAME,
+            Some(_) => IDLE_FRAME,
+        };
+        let mut due = self.last_frame + frame;
+        if now >= due {
+            due = now + frame;
+            if let Some(w) = shown {
+                w.request_redraw();
+            }
+        }
+        event_loop.set_control_flow(ControlFlow::WaitUntil(due));
+    }
+
+    fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
+        if self.save_due.is_some() {
+            self.save_settings();
+        }
+        self.engine.shutdown();
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
@@ -404,25 +582,25 @@ impl ApplicationHandler for MacApp {
                     let delta = ((sy - y) + (x - sx) * 0.65) / 145.0;
                     self.set_knob_frac(id, start_f + delta);
                 }
-                for &id in SliderId::ALL {
-                    let (cx, cy, r) = self.ui.knob_center(id);
-                    let active = self.dragging_knob.map(|d| d.0 == id).unwrap_or(false)
-                        || ((x - cx).hypot(y - cy) <= r + 8.0 && !self.ui.dropdown_open && !self.ui.settings_open);
-                    self.motion.knob_active[id.index()].set(if active { 1.0 } else { 0.0 });
-                }
             }
-            WindowEvent::MouseInput { state, button: MouseButton::Right, .. }
-                if state == ElementState::Pressed =>
-            {
+            WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Right, .. } => {
                 let (x, y) = self.last_cursor;
-                if let HitTarget::Slider(id) = self.ui.hit_test(x, y) {
-                    self.set_knob_frac(id, id.default_frac());
+                match self.ui.hit_test(x, y) {
+                    HitTarget::Slider(id) => self.set_knob_frac(id, id.default_frac()),
+                    HitTarget::SettingsStabilizer => self.set_stabilizer_pack(None),
+                    _ => {}
                 }
             }
             WindowEvent::MouseInput { state, button: MouseButton::Left, .. } => {
                 let (x, y) = self.last_cursor;
                 match state {
                     ElementState::Pressed => {
+                        // macOS resizes borderless windows by itself and reports an error here
+                        if let (Some(edge), Some(w)) = (self.ui.hit_resize(x, y), &self.window)
+                            && w.drag_resize_window(resize_direction(edge)).is_ok()
+                        {
+                            return;
+                        }
                         let hit = self.ui.hit_test(x, y);
                         self.ui.pressed_btn = Some(hit.clone());
                         match hit {
@@ -436,6 +614,7 @@ impl ApplicationHandler for MacApp {
                                 self.motion.dropdown_open.set(0.0);
                                 self.ui.settings_open = !self.ui.settings_open;
                                 self.motion.settings_open.set(if self.ui.settings_open { 1.0 } else { 0.0 });
+                                self.move_settings_pills(true);
                             }
                             HitTarget::SettingsBackdrop => {
                                 self.ui.settings_open = false;
@@ -445,8 +624,15 @@ impl ApplicationHandler for MacApp {
                             HitTarget::SettingsBoardMod(bm) => {
                                 self.settings.write().board_mod = bm;
                                 self.engine.set_board_mod(bm);
+                                self.move_settings_pills(false);
                                 self.save_settings();
                             }
+                            HitTarget::SettingsStabilizer => self.step_stabilizer(1),
+                            HitTarget::SettingsMouse(mode) => self.set_mouse_mode(mode),
+                            HitTarget::SettingsImportSound => self.import_sound(),
+                            HitTarget::SettingsOpenPacks => self.open_packs_folder(),
+                            HitTarget::SettingsStartup => self.toggle_startup(),
+                            HitTarget::SettingsAutoPause => self.toggle_auto_pause(),
                             HitTarget::SettingsShowWpm => {
                                 {
                                     let mut s = self.settings.write();
@@ -454,8 +640,8 @@ impl ApplicationHandler for MacApp {
                                 }
                                 self.save_settings();
                             }
-                            HitTarget::SettingsStarGithub => open_external_url("https://github.com/jokwa135/clackit"),
-                            HitTarget::SettingsBuyCoffee => open_external_url("https://buymeacoffee.com/jokwa135"),
+                            HitTarget::SettingsStarGithub => open_target("https://github.com/jokwa135/clackit"),
+                            HitTarget::SettingsBuyCoffee => open_target("https://buymeacoffee.com/jokwa135"),
                             HitTarget::PowerToggle => self.toggle_enabled(),
                             HitTarget::Minimize => {
                                 if let Some(w) = &self.window {
@@ -507,14 +693,8 @@ impl ApplicationHandler for MacApp {
                                     self.start_demo();
                                 }
                             }
-                            HitTarget::TrayToggle => {
-                                {
-                                    let mut s = self.settings.write();
-                                    s.minimize_to_tray = !s.minimize_to_tray;
-                                }
-                                self.save_settings();
-                            }
-                            _ => {}
+                            // There is no tray icon on these platforms
+                            HitTarget::TrayToggle | HitTarget::None => {}
                         }
                     }
                     ElementState::Released => {
@@ -536,6 +716,9 @@ impl ApplicationHandler for MacApp {
                     self.ui.scroll_dropdown(dy);
                 } else {
                     let (x, y) = self.last_cursor;
+                    if self.ui.hit_test(x, y) == HitTarget::SettingsStabilizer {
+                        self.step_stabilizer(if dy > 0.0 { -1 } else { 1 });
+                    }
                     for &id in SliderId::ALL {
                         let (cx, cy, r) = self.ui.knob_center(id);
                         if (x - cx).hypot(y - cy) <= r + 10.0 {
@@ -551,17 +734,26 @@ impl ApplicationHandler for MacApp {
     }
 }
 
-fn open_external_url(url: &str) {
-    #[cfg(target_os = "macos")]
-    let cmd = "open";
-    #[cfg(not(target_os = "macos"))]
-    let cmd = "xdg-open";
-    let _ = std::process::Command::new(cmd).arg(url).spawn();
+fn resize_direction(edge: ResizeEdge) -> ResizeDirection {
+    match edge {
+        ResizeEdge::Left => ResizeDirection::West,
+        ResizeEdge::Right => ResizeDirection::East,
+        ResizeEdge::Top => ResizeDirection::North,
+        ResizeEdge::Bottom => ResizeDirection::South,
+        ResizeEdge::TopLeft => ResizeDirection::NorthWest,
+        ResizeEdge::TopRight => ResizeDirection::NorthEast,
+        ResizeEdge::BottomLeft => ResizeDirection::SouthWest,
+        ResizeEdge::BottomRight => ResizeDirection::SouthEast,
+    }
 }
 
 pub fn run() {
     let _ = env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).try_init();
-    let event_loop = EventLoop::new().expect("EventLoop::new failed");
-    let mut app = MacApp::new();
-    let _ = event_loop.run_app(&mut app);
+    let result = EventLoop::new().map_err(anyhow::Error::from).and_then(|event_loop| {
+        let mut app = MacApp::new()?;
+        Ok(event_loop.run_app(&mut app)?)
+    });
+    if let Err(e) = result {
+        show_error_blocking(&format!("CLACKit could not start.\n\n{e:#}"));
+    }
 }

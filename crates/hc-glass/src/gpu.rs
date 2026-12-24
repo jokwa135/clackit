@@ -1,6 +1,5 @@
-//! Direct3D 11 + DirectComposition + DXGI Desktop Duplication HyperGlass renderer.
-//! Renders behind GPUI's topmost composition target (`topmost = false`), sampling
-//! the live desktop behind the island through `hyperglass.hlsl`.
+//! Direct3D 11 + DirectComposition renderer. Captures the desktop behind the window and draws it
+//! through `hyperglass.hlsl`, then draws the UI on top.
 
 #![allow(unsafe_op_in_unsafe_fn)]
 
@@ -30,7 +29,7 @@ use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC,
 };
 use windows::Win32::Graphics::Dxgi::{
-    DXGI_ERROR_ACCESS_LOST, DXGI_ERROR_WAIT_TIMEOUT, DXGI_OUTDUPL_FRAME_INFO, DXGI_SCALING_STRETCH,
+    DXGI_ERROR_WAIT_TIMEOUT, DXGI_OUTDUPL_FRAME_INFO, DXGI_SCALING_STRETCH,
     DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL, DXGI_USAGE_RENDER_TARGET_OUTPUT,
     IDXGIDevice, IDXGIFactory2, IDXGIOutput1, IDXGIOutputDuplication, IDXGIResource, IDXGISurface,
     IDXGISwapChain1,
@@ -53,11 +52,8 @@ struct GlassCB {
     u_optics: [f32; 4],
     u_frost: [f32; 4],
     u_rim: [f32; 4],
-    u_shadow: [f32; 4],
     u_tint: [f32; 4],
-    u_sub: [f32; 4],
     u_pass: [f32; 4],
-    u_glow: [f32; 4],
 }
 
 pub struct GpuRenderer {
@@ -92,8 +88,16 @@ pub struct WindowSurface {
     pub region_rtvs: Vec<ID3D11RenderTargetView>,
     pub region_srvs: Vec<ID3D11ShaderResourceView>,
     pub region_size: (u32, u32),
-    pub luma: f32,
-    pub last_luma_read: std::time::Instant,
+}
+
+/// The window's screen rectangle and its size in pixels, at least 2x2.
+fn window_bounds(hwnd: isize) -> (RECT, u32, u32) {
+    let mut rect = RECT::default();
+    // SAFETY: `rect` is valid for writes; an invalid window only leaves it zeroed.
+    unsafe {
+        let _ = GetWindowRect(HWND(hwnd as *mut _), &mut rect);
+    }
+    (rect, (rect.right - rect.left).max(2) as u32, (rect.bottom - rect.top).max(2) as u32)
 }
 
 fn compile_shader(entry: &str, target: &str) -> Result<Vec<u8>> {
@@ -251,10 +255,9 @@ impl GpuRenderer {
         }
     }
 
-    pub fn create_surface(&self, hwnd: isize, w: u32, h: u32) -> Result<WindowSurface> {
+    pub fn create_surface(&self, hwnd: isize) -> Result<WindowSurface> {
         unsafe {
-            let w = w.max(2);
-            let h = h.max(2);
+            let (_, w, h) = window_bounds(hwnd);
             let desc = DXGI_SWAP_CHAIN_DESC1 {
                 Width: w,
                 Height: h,
@@ -297,8 +300,6 @@ impl GpuRenderer {
                 region_rtvs: Vec::new(),
                 region_srvs: Vec::new(),
                 region_size: (0, 0),
-                luma: 0.25,
-                last_luma_read: std::time::Instant::now() - std::time::Duration::from_secs(1),
             })
         }
     }
@@ -418,24 +419,18 @@ impl GpuRenderer {
         Ok(())
     }
 
-    /// Drops the active DXGI output duplication so the next capture starts on a clean frame
-    /// (used after lifting and restoring `WDA_EXCLUDEFROMCAPTURE` during screen snips).
+    /// Starts the next capture from a clean frame, after the window was briefly visible to capture.
     pub fn reset_duplication(&mut self) {
         self.dupl = None;
     }
 
-    pub fn capture_desktop(&mut self) -> bool {
-        self.capture_desktop_status().0
-    }
-
-    /// Captures the latest desktop frame from DXGI Desktop Duplication.
-    /// Returns `(has_valid_frame, desktop_pixels_changed)`.
-    pub fn capture_desktop_status(&mut self) -> (bool, bool) {
+    /// Copies the latest desktop frame, if there is a new one.
+    pub fn capture_desktop(&mut self) {
         if self.dupl.is_none() && self.init_duplication().is_err() {
-            return (false, false);
+            return;
         }
         let Some(dupl) = self.dupl.as_ref() else {
-            return (false, false);
+            return;
         };
         unsafe {
             let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
@@ -443,16 +438,12 @@ impl GpuRenderer {
             let wait_ms = if self.desktop_srv.is_none() { 50 } else { 0 };
             let hr = dupl.AcquireNextFrame(wait_ms, &mut info, &mut res);
             if let Err(e) = hr {
-                if e.code() == DXGI_ERROR_WAIT_TIMEOUT {
-                    return (self.desktop_srv.is_some(), false);
-                }
-                if e.code() == DXGI_ERROR_ACCESS_LOST {
+                if e.code() != DXGI_ERROR_WAIT_TIMEOUT {
                     self.dupl = None;
                 }
-                return (self.desktop_srv.is_some(), false);
+                return;
             }
 
-            let mut updated = false;
             if let Some(res) = res
                 && let Ok(src) = res.cast::<ID3D11Texture2D>()
             {
@@ -484,11 +475,9 @@ impl GpuRenderer {
                 }
                 if let Some(dst) = &self.desktop_copy {
                     self.ctx.CopyResource(dst, &src);
-                    updated = true;
                 }
             }
             let _ = dupl.ReleaseFrame();
-            (self.desktop_srv.is_some(), updated)
         }
     }
 
@@ -506,43 +495,25 @@ impl GpuRenderer {
         }
     }
 
-    pub fn render(&mut self, surf: &mut WindowSurface, opts: &GlassOptions, look: &LookParams) -> Result<bool> {
-        self.render_with_ui(surf, opts, look, "Segoe UI Variable Text", false, |_| {})
-    }
-
-    /// Single-swapchain frame render: draws HyperGlass (`hyperglass.hlsl`) to the backbuffer,
-    /// then draws Direct2D + DirectWrite UI onto the exact same backbuffer, then executes ONE `Present`.
+    /// Draws one frame: the glass, then the UI on the same backbuffer, then a single `Present`.
+    /// An error usually means the graphics device was lost, so the renderer has to be recreated.
     pub fn render_with_ui(
         &mut self,
         surf: &mut WindowSurface,
         opts: &GlassOptions,
         look: &LookParams,
         font: &str,
-        vsync: bool,
         draw_ui: impl FnOnce(&mut Canvas<'_>),
-    ) -> Result<bool> {
-        let mut rect = RECT::default();
-        unsafe {
-            let _ = GetWindowRect(HWND(surf.hwnd as *mut _), &mut rect);
-        }
-        let win_w = (rect.right - rect.left).max(2) as u32;
-        let win_h = (rect.bottom - rect.top).max(2) as u32;
+    ) -> Result<()> {
+        let (rect, win_w, win_h) = window_bounds(surf.hwnd);
         self.ensure_surface_size(surf, win_w, win_h)?;
         self.ensure_region_pyramid(surf, win_w, win_h)?;
 
         let scale = opts.scale.max(0.5);
-        let [sx, sy, sw, sh] = opts.shape;
-        let half_w_css = (sw * 0.5) / scale;
-        let half_h_css = (sh * 0.5) / scale;
-        let sub_x = (sx + sw * 0.5) - (win_w as f32 * 0.5);
-        let sub_y = (sy + sh * 0.5) - (win_h as f32 * 0.5);
-
         let frost_sigma = look.frost.clamp(0.0, 1.0) * 20.0;
         let depth = 0.25 + look.refraction.clamp(0.0, 1.0) * 1.15;
         let saturation = 1.0 + look.saturation.clamp(0.0, 1.0) * 1.25;
-        let (tint_rgb, tint_alpha, lum) = if let Some(custom) = opts.bg_color {
-            (custom, 0.22 + look.tint.clamp(0.0, 1.0) * 0.62, 1.0 - look.tint.clamp(0.0, 1.0) * 0.15)
-        } else if opts.dark {
+        let (tint_rgb, tint_alpha, lum) = if opts.dark {
             ([0.0, 0.0, 0.0], 0.08 + look.tint.clamp(0.0, 1.0) * 0.24, 1.0 - look.tint.clamp(0.0, 1.0) * 0.36)
         } else {
             ([1.0, 1.0, 1.0], 0.35 + look.tint.clamp(0.0, 1.0) * 0.55, 1.0)
@@ -561,28 +532,12 @@ impl GpuRenderer {
                 self.desktop_size.0.max(1) as f32,
                 self.desktop_size.1.max(1) as f32,
             ],
-            u_shape: [half_w_css, half_h_css, opts.radius_css, scale],
+            u_shape: [win_w as f32 * 0.5 / scale, win_h as f32 * 0.5 / scale, opts.radius, scale],
             u_optics: [depth, 0.26, 20.0, 1.03],
             u_frost: [0.18 * look.refraction, frost_sigma, saturation, lum],
             u_rim: [1.0, if opts.dark { 0.24 } else { 0.38 }, 1.2, if opts.dark { 0.10 } else { 0.05 }],
-            u_shadow: [
-                -135.0,
-                opts.shadow.map_or(0.0, |s| s.opacity),
-                opts.shadow.map_or(0.0, |s| s.offset_y_css),
-                opts.shadow.map_or(0.0, |s| s.spread_css),
-            ],
             u_tint: [tint_rgb[0], tint_rgb[1], tint_rgb[2], tint_alpha],
-            u_sub: [sub_x, sub_y, opts.notch_factor.clamp(0.0, 1.0), opts.opacity.clamp(0.0, 1.0)],
             u_pass: [0.0; 4],
-            u_glow: match opts.silhouette_glow {
-                Some([r, g, b, intensity]) => [
-                    r.clamp(0.0, 1.0),
-                    g.clamp(0.0, 1.0),
-                    b.clamp(0.0, 1.0),
-                    (intensity.clamp(0.0, 1.0) * 1.35),
-                ],
-                None => [0.0; 4],
-            },
         };
 
         unsafe {
@@ -642,7 +597,7 @@ impl GpuRenderer {
                 self.ctx.RSSetViewports(Some(&[vp_win]));
                 self.ctx.OMSetRenderTargets(Some(&[Some(surf.rtv.clone())]), None);
                 self.ctx.PSSetShader(&self.ps_glass, None);
-                self.ctx.PSSetShaderResources(0, Some(&[surf.region_srv.clone()]));
+                self.ctx.PSSetShaderResources(0, Some(std::slice::from_ref(&surf.region_srv)));
                 self.ctx.Draw(3, 0);
                 self.ctx.PSSetShaderResources(0, Some(&[None]));
                 self.ctx.OMSetRenderTargets(None, None);
@@ -656,13 +611,13 @@ impl GpuRenderer {
                     let mut canvas = Canvas::new(&mut self.d2d, scale, font);
                     draw_ui(&mut canvas);
                 }
-                let _ = self.d2d.ctx.EndDraw(None, None);
+                let drawn = self.d2d.ctx.EndDraw(None, None);
                 self.d2d.ctx.SetTarget(None);
+                drawn.context("EndDraw failed")?;
             }
 
-            let sync = if vsync { 1 } else { 0 };
-            let _ = surf.swapchain.Present(sync, Default::default());
+            surf.swapchain.Present(1, Default::default()).ok().context("Present failed")?;
         }
-        Ok(true)
+        Ok(())
     }
 }

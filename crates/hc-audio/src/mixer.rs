@@ -27,7 +27,7 @@ use windows::Win32::System::Com::{
 };
 
 use crate::custom::load_any_pack;
-use crate::pack::{KeySlices, LoadedPack, is_stabilizer_key, key_pan_position};
+use crate::pack::{DEFAULT_PACK, KeySlices, LoadedPack, is_stabilizer_key, key_pan_position};
 use crate::settings::{BoardMod, MouseClickMode};
 
 const MAX_VOICES: usize = 32;
@@ -448,9 +448,23 @@ impl AudioEngine {
             demo_playing: Arc::new(AtomicBool::new(false)),
         });
 
-        let _ = engine.set_pack(initial_pack);
-        let _ = engine.set_stabilizer_pack(stabilizer_pack);
+        if let Err(e) = engine.set_pack(initial_pack) {
+            log::warn!("saved pack {initial_pack} is unavailable, using {DEFAULT_PACK}: {e:#}");
+            engine.set_pack(DEFAULT_PACK)?;
+        }
+        if let Err(e) = engine.set_stabilizer_pack(stabilizer_pack) {
+            log::warn!("saved stabilizer pack is unavailable: {e:#}");
+        }
         Ok(engine)
+    }
+
+    /// Id of the pack that is actually loaded, which differs from the saved one if that is gone.
+    pub fn active_pack_id(&self) -> String {
+        self.state.lock().active_pack.as_ref().map_or_else(|| DEFAULT_PACK.into(), |p| p.id.clone())
+    }
+
+    pub fn stabilizer_pack_id(&self) -> Option<String> {
+        self.state.lock().stab_pack.as_ref().map(|p| p.id.clone())
     }
 
     fn load_cached(&self, id: &str) -> Result<Arc<LoadedPack>> {
@@ -495,16 +509,8 @@ impl AudioEngine {
         self.enabled.store(enabled, Ordering::Relaxed);
     }
 
-    pub fn is_enabled(&self) -> bool {
-        self.enabled.load(Ordering::Relaxed)
-    }
-
     pub fn set_fullscreen_paused(&self, paused: bool) {
         self.fullscreen_paused.store(paused, Ordering::Relaxed);
-    }
-
-    pub fn is_fullscreen_paused(&self) -> bool {
-        self.fullscreen_paused.load(Ordering::Relaxed)
     }
 
     pub fn set_volume(&self, v: f32) {
@@ -682,10 +688,6 @@ impl AudioEngine {
             });
     }
 
-    pub fn play_demo(self: &Arc<Self>) {
-        self.play_demo_with(|_, _| {});
-    }
-
     pub fn shutdown(&self) {
         self.stop_demo();
         let _ = self.tx.try_send(MixerCmd::Shutdown);
@@ -699,6 +701,12 @@ pub fn soft_clip(x: f32) -> f32 {
     } else {
         x.signum() * (0.9 + 0.1 * ((mag - 0.9) * 10.0).tanh())
     }
+}
+
+/// Drops queued key sounds. Returns `true` if a shutdown request was among them.
+#[cfg(any(windows, test))]
+fn discard_pending(rx: &Receiver<MixerCmd>) -> bool {
+    rx.try_iter().any(|cmd| matches!(cmd, MixerCmd::Shutdown))
 }
 
 fn push_voice_cmd(
@@ -748,7 +756,6 @@ fn push_voice_cmd(
     false
 }
 
-#[allow(clippy::too_many_arguments)]
 fn mix_block_into(
     voices: &mut Vec<Voice>,
     dsp: &mut DspState,
@@ -871,6 +878,9 @@ fn run_wasapi_loop(
         match res {
             SessionExit::Shutdown => break,
             SessionExit::Retry => {
+                if discard_pending(&rx) {
+                    break;
+                }
                 std::thread::sleep(Duration::from_millis(250));
             }
         }
@@ -937,6 +947,11 @@ fn run_wasapi_session(
         if client.Start().is_err() {
             return SessionExit::Retry;
         }
+        // Keys pressed while no device was available must not all play at once now.
+        voices.clear();
+        if discard_pending(rx) {
+            return SessionExit::Shutdown;
+        }
 
         let is_f32 = bits == 32;
         let is_i16 = bits == 16;
@@ -954,7 +969,7 @@ fn run_wasapi_session(
 
             // Detect default audio device hot-swap (headphones / Bluetooth) every ~1.5s
             dev_check_ticks = dev_check_ticks.wrapping_add(1);
-            if dev_check_ticks % 500 == 0
+            if dev_check_ticks.is_multiple_of(500)
                 && let Ok(cur_dev) = enumerator.GetDefaultAudioEndpoint(eRender, eConsole)
                 && device_id_string(&cur_dev) != active_dev_id
             {
@@ -1148,12 +1163,12 @@ mod tests {
         for m in [BoardMod::Foam, BoardMod::Tape, BoardMod::Hollow] {
             let mut dsp = DspState::new(48000);
             let mut sq_diff = 0.0f32;
-            for i in 0..256 {
+            for (i, stock) in stock_out.iter().enumerate() {
                 let s = if i == 0 { 0.9 } else { ((i as f32) * 0.42).sin() * (-0.02 * i as f32).exp() };
                 let (l, r) = dsp.process(m, s, -s);
                 assert!(l.is_finite() && r.is_finite(), "{m:?} produced non-finite");
                 assert!(soft_clip(l).abs() <= 1.0 && soft_clip(r).abs() <= 1.0);
-                let d = l - stock_out[i];
+                let d = l - stock;
                 sq_diff += d * d;
             }
             let rms_diff = (sq_diff / 256.0).sqrt();
@@ -1172,5 +1187,31 @@ mod tests {
             let peak = pack.pcm.iter().fold(0.0f32, |m, &x| m.max(x.abs()));
             assert!(peak > 0.05, "{mode:?} peak too quiet: {peak}");
         }
+    }
+
+    #[test]
+    fn keys_queued_without_a_device_are_dropped() {
+        let pack = crate::pack::load_pack(DEFAULT_PACK).unwrap();
+        let (tx, rx) = bounded::<MixerCmd>(8);
+        let slice = pack.pick_slice("KeyA", true).unwrap();
+        for _ in 0..3 {
+            tx.send(MixerCmd::Trigger { pack: pack.clone(), slice, pan: 0.0, gain_mult: 1.0, pitch_offset: 0.0 }).unwrap();
+        }
+        assert!(!discard_pending(&rx));
+        assert!(rx.is_empty());
+        tx.send(MixerCmd::Shutdown).unwrap();
+        assert!(discard_pending(&rx));
+    }
+
+    #[test]
+    fn missing_saved_packs_fall_back() {
+        let dir = std::env::temp_dir().join("clackit_test_missing_pack");
+        let e = AudioEngine::start(
+            &dir, "custom:gone", Some("custom:gone"), true, 0.0, 0.5, 0.5, 0.0, BoardMod::Stock, MouseClickMode::Off,
+        )
+        .unwrap();
+        assert_eq!(e.active_pack_id(), DEFAULT_PACK);
+        assert_eq!(e.stabilizer_pack_id(), None);
+        e.shutdown();
     }
 }

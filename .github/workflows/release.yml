@@ -37,10 +37,10 @@ jobs:
           echo "version=$v" >> $env:GITHUB_OUTPUT
 
       - name: Build release binary
-        run: cargo build --release -p clackit
+        run: cargo build --release --locked -p clackit
 
-      - name: Run audio pack verification tests
-        run: cargo test --release -p hc-audio
+      - name: Run tests
+        run: cargo test --release --locked --workspace
 
       - name: Build Windows Inno Setup Installer
         shell: pwsh
@@ -54,7 +54,7 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           $zip = "dist\CLACKit-${{ steps.ver.outputs.version }}-windows-x64-portable.zip"
-          Compress-Archive -Path "target\release\clackit.exe", "LICENSE" -DestinationPath $zip -Force
+          Compress-Archive -Path "target\release\clackit.exe", "LICENSE", "THIRD_PARTY_NOTICES.md" -DestinationPath $zip -Force
 
       - name: Upload unsigned Windows installer for SignPath
         if: env.SIGNPATH_API_TOKEN != '' && env.SIGNPATH_ORGANIZATION_ID != ''
@@ -111,8 +111,8 @@ jobs:
 
       - name: Build arm64 & x86_64 release binaries
         run: |
-          cargo build --release -p clackit --target aarch64-apple-darwin
-          cargo build --release -p clackit --target x86_64-apple-darwin
+          cargo build --release --locked -p clackit --target aarch64-apple-darwin
+          cargo build --release --locked -p clackit --target x86_64-apple-darwin
           mkdir -p target/universal
           lipo -create \
             target/aarch64-apple-darwin/release/clackit \
@@ -151,7 +151,7 @@ jobs:
           echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
 
       - name: Build release binary
-        run: cargo build --release -p clackit
+        run: cargo build --release --locked -p clackit
 
       - name: Package Linux DEB & Tarball
         run: |

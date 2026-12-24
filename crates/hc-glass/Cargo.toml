@@ -5,16 +5,16 @@ edition.workspace = true
 license.workspace = true
 publish = false
 
+[lints]
+workspace = true
+
 [dependencies]
 anyhow.workspace = true
-log.workspace = true
-parking_lot.workspace = true
-crossbeam-channel.workspace = true
 
 [target.'cfg(windows)'.dependencies]
+log.workspace = true
 windows.workspace = true
 windows-core.workspace = true
-windows-collections.workspace = true
 windows-numerics.workspace = true
 
 [target.'cfg(not(windows))'.dependencies]
