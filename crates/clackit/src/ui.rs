@@ -22,6 +22,8 @@ pub const PICKER_RECT: UiRect = (68.0, 46.0, 204.0, 44.0);
 pub const DROPDOWN_ROW_H: f32 = 30.0;
 /// Closing to the tray only works where there is a tray icon.
 const HAS_TRAY: bool = cfg!(windows);
+/// Only the Windows renderer can draw what is behind the window.
+pub const HAS_GLASS: bool = cfg!(windows);
 
 const ICON_BASE_BGRA: &[u8] = include_bytes!("../assets/icon-base-128.bgra");
 const ICON_FRAME_BGRA: &[u8] = include_bytes!("../assets/icon-frame-128.bgra");
@@ -147,6 +149,7 @@ pub enum HitTarget {
     SettingsStartup,
     SettingsAutoPause,
     SettingsShowWpm,
+    SettingsGlass,
     SettingsStarGithub,
     SettingsBuyCoffee,
     SettingsBackdrop,
@@ -320,10 +323,10 @@ impl ClackUi {
         self.settings_row_rect(166.0, 26.0, 2, 6.0, idx)
     }
 
-    /// 0 = startup, 1 = fullscreen pause, 2 = WPM.
+    /// 0 = startup, 1 = fullscreen pause, 2 = WPM, 3 = glass (where there is one).
     fn toggle_rect(&self, idx: usize) -> UiRect {
         let (sx, sy, sw, _) = self.settings_rect();
-        let w = (sw - 28.0) / 3.0;
+        let w = (sw - 28.0) / if HAS_GLASS { 4.0 } else { 3.0 };
         (sx + 14.0 + idx as f32 * w, sy + 208.0, w, 26.0)
     }
 
@@ -502,6 +505,9 @@ impl ClackUi {
         if let Some(i) = (0..MouseClickMode::ALL.len()).find(|&i| hit(self.mouse_seg_rect(i))) {
             return HitTarget::SettingsMouse(MouseClickMode::ALL[i]);
         }
+        if HAS_GLASS && hit(self.toggle_rect(3)) {
+            return HitTarget::SettingsGlass;
+        }
         [
             (self.custom_btn_rect(0), HitTarget::SettingsImportSound),
             (self.custom_btn_rect(1), HitTarget::SettingsOpenPacks),
@@ -625,7 +631,9 @@ impl ClackUi {
         c.set_font(FONT_DISPLAY);
         c.push_clip_round_rect(0.0, 0.0, w, h, WIN_RADIUS);
 
-        // Translucent HyperGlass washes
+        // Translucent washes over the glass, or over a solid background when it is off
+        let solid = 1.0 - motion.glass();
+        c.fill_rect(0.0, 0.0, w, h, p.base.with_alpha(solid));
         c.fill_rect(0.0, 0.0, w, 38.0, p.header_wash);
         c.fill_rect(0.0, 38.0, w, console_y - 38.0, p.glass_wash);
         c.fill_rect(0.0, console_y, w, footer_y - console_y, p.console_wash);
@@ -1206,8 +1214,9 @@ impl ClackUi {
             (settings.launch_at_startup, motion.cb_anim[1].value, "Startup"),
             (settings.auto_pause_fullscreen, motion.cb_anim[2].value, "Fullscreen"),
             (settings.show_wpm, motion.cb_anim[3].value, "WPM"),
+            (settings.glass, motion.cb_anim[4].value, "Glass"),
         ];
-        for (i, &(val, anim_t, label)) in toggles.iter().enumerate() {
+        for (i, &(val, anim_t, label)) in toggles.iter().take(if HAS_GLASS { 4 } else { 3 }).enumerate() {
             let (tx, _, col_w, _) = self.toggle_rect(i);
             let hov = in_rect(self.hover_x, self.hover_y, (tx, r5, col_w, 26.0));
             draw_checkbox_anim(c, tx, r5 + 6.0, anim_t, hov, accent, pwr * a5, 0.0, p);

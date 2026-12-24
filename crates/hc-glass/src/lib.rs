@@ -43,6 +43,8 @@ impl Default for LookParams {
 #[cfg(windows)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GlassOptions {
+    /// Whether to draw the glass at all. Without it the UI has to paint its own background.
+    pub enabled: bool,
     pub dark: bool,
     /// DPI scale factor.
     pub scale: f32,

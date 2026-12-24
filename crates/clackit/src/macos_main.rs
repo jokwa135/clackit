@@ -29,7 +29,7 @@ use winit::window::{ResizeDirection, Window, WindowAttributes, WindowId};
 
 use crate::motion::MotionState;
 use crate::ui::{
-    ClackUi, FilterTab, HitTarget, MAX_WIN_H, MAX_WIN_W, ResizeEdge, SliderId, WIN_RADIUS,
+    ClackUi, FilterTab, HitTarget, MAX_WIN_H, MAX_WIN_W, ResizeEdge, SliderId,
 };
 use crate::unix_platform::{
     FullscreenProbe, open_target, pick_audio_file, show_error, show_error_blocking,
@@ -472,14 +472,6 @@ impl MacApp {
         let demo = self.engine.is_demo_playing();
         {
             let mut canvas = self.renderer.begin();
-            canvas.fill_round_rect(
-                0.0,
-                0.0,
-                self.ui.win_w,
-                self.ui.win_h,
-                WIN_RADIUS,
-                Color::rgba(0.055, 0.055, 0.060, 0.98),
-            );
             self.ui.draw(&mut canvas, &snap, &self.motion, demo);
         }
 
@@ -693,8 +685,8 @@ impl ApplicationHandler for MacApp {
                                     self.start_demo();
                                 }
                             }
-                            // There is no tray icon on these platforms
-                            HitTarget::TrayToggle | HitTarget::None => {}
+                            // There is no tray icon and no glass on these platforms
+                            HitTarget::TrayToggle | HitTarget::SettingsGlass | HitTarget::None => {}
                         }
                     }
                     ElementState::Released => {

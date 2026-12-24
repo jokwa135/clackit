@@ -172,6 +172,8 @@ pub struct Settings {
     pub mouse_clicks: MouseClickMode,
     pub auto_pause_fullscreen: bool,
     pub show_wpm: bool,
+    /// Blurred see-through window instead of a solid one (Windows only)
+    pub glass: bool,
     pub launch_at_startup: bool,
     pub window_w: Option<f32>,
     pub window_h: Option<f32>,
@@ -197,6 +199,7 @@ impl Default for Settings {
             mouse_clicks: MouseClickMode::Off,
             auto_pause_fullscreen: false,
             show_wpm: true,
+            glass: false,
             launch_at_startup: false,
             window_w: None,
             window_h: None,

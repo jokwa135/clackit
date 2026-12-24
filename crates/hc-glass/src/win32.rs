@@ -52,9 +52,11 @@ pub fn reveal_for_screenshot() {
     }
 }
 
-/// Keeps the window out of the glass's own desktop capture, except during screenshots.
+/// Keeps the window out of the glass's own desktop capture, except during screenshots. With the
+/// glass off, the window is an ordinary one that anything may capture.
 pub struct CaptureGuard {
     hwnd: isize,
+    glass: bool,
     revealed: bool,
     last_tool_check: Option<Instant>,
     handshake: Option<AffinityReveal>,
@@ -63,11 +65,10 @@ pub struct CaptureGuard {
 impl CaptureGuard {
     /// `on_wake` runs on another thread when RustyFiles wants to take a snip.
     pub fn new(hwnd: isize, on_wake: impl Fn() + Send + 'static) -> Self {
-        GUARDED_WINDOW.store(hwnd, Ordering::Relaxed);
         mark_glass_window(hwnd);
-        set_exclude_from_capture(hwnd, true);
         Self {
             hwnd,
+            glass: false,
             revealed: false,
             last_tool_check: None,
             handshake: AffinityReveal::start(on_wake),
@@ -75,8 +76,19 @@ impl CaptureGuard {
     }
 
     /// Call once per frame. Returns `true` while the desktop must not be captured.
-    pub fn update(&mut self, gpu: &mut GpuRenderer) -> bool {
+    pub fn update(&mut self, gpu: &mut GpuRenderer, glass: bool) -> bool {
+        if glass != self.glass {
+            self.glass = glass;
+            self.revealed = false;
+            GUARDED_WINDOW.store(if glass { self.hwnd } else { 0 }, Ordering::Relaxed);
+            set_exclude_from_capture(self.hwnd, glass);
+            dwm_flush_twice();
+            gpu.release_desktop();
+        }
         self.answer_rustyfiles(gpu);
+        if !glass {
+            return true;
+        }
 
         // Looking at the foreground process is too slow for every frame
         if self.last_tool_check.is_none_or(|t| t.elapsed() >= Duration::from_millis(100)) {
@@ -115,7 +127,7 @@ impl CaptureGuard {
             std::thread::sleep(Duration::from_millis(5));
         }
         rev.set_acknowledged(false);
-        if !self.revealed {
+        if self.glass && !self.revealed {
             set_exclude_from_capture(self.hwnd, true);
             dwm_flush_twice();
             gpu.reset_duplication();

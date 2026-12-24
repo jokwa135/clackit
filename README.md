@@ -22,14 +22,14 @@
   <img src="docs/media/clackit-screenshot.png" alt="CLACKit desktop app" width="460" />
 </p>
 
-**CLACKit** is a lightweight, standalone mechanical keyboard acoustic synthesizer for **Windows**, **macOS**, and **Linux**, built in Rust with 22 embedded remastered switch packs, mouse switch audio, custom sound import, low-latency polyphonic audio mixing, and a native hardware-inspired HyperGlass UI.
+**CLACKit** is a lightweight, standalone mechanical keyboard acoustic synthesizer for **Windows**, **macOS**, and **Linux**, built in Rust with 22 embedded remastered switch packs, mouse switch audio, custom sound import, low-latency polyphonic audio mixing, and a native hardware-inspired UI with an optional HyperGlass look.
 
 ## Features
 
 - **22 Remastered Switch Packs**: Acoustically shaped and embedded directly into the binary as compact `.hcp` containers (`C-MX Black/Blue/Brown/Red ABS & PBT`, `Alps Blue`, `Holy Panda`, `Alpaca Linear`, `EG Crystal Purple`, `EG Oreo`, `Gat Ink Black/Red`, `Gat Tealios`, `Model-M Spring`, `Box Navy`, `NK Cream`, `Topre Hybrid PBT`, `Topre Classic`, `Studio Joy`).
 - **Mouse Switch Audio & Custom Sound Import**: Optional mechanical mouse-click packs (`MX Master`, `Rival 3`, `ASUS`) plus one-click `.wav`/`.mp3`/`.flac`/`.ogg` import into custom packs.
 - **Low-Latency 32-Voice Audio Engine (`hc-audio`)**: Native WASAPI shared-mode mixer on Windows and CoreAudio/ALSA (`cpal`) on macOS & Linux, with equal-power QWERTY spatial panning, board acoustic mods (`Stock`, `Foam`, `Tape`, `Hollow`), stabilizer matching, per-strike pitch jitter, key-up release balance, global pitch tuning, and soft-clipping gain.
-- **Tactile Hardware UI**: Native Direct3D 11 + Direct2D + DirectComposition HyperGlass on Windows and anti-aliased native windowing on macOS & Linux, featuring `60%`/`65%`/`75%`/`TKL`/`Full` layouts, 4 animated rotary knobs (`Volume`, `Stereo`, `Key-Up`, `Pitch`), switch-matched 3D backlit keycap icon, electric power-on current animation, and live dual-layer oscilloscope.
+- **Tactile Hardware UI**: Native Direct3D 11 + Direct2D + DirectComposition on Windows, with an optional HyperGlass see-through window, and anti-aliased native windowing on macOS & Linux, featuring `60%`/`65%`/`75%`/`TKL`/`Full` layouts, 4 animated rotary knobs (`Volume`, `Stereo`, `Key-Up`, `Pitch`), switch-matched 3D backlit keycap icon, electric power-on current animation, and live dual-layer oscilloscope.
 - **System-Wide Key Listening**: Low-level global keyboard hook (`WH_KEYBOARD_LL` on Windows, `CGEventTap` on macOS, XInput2 or `/dev/input` on Linux) with OS auto-repeat filtering, fullscreen auto-pause, and `Alt+Shift+K` (`Option+Shift+K` on macOS) quick toggle.
 
 ## Download & Install
@@ -56,7 +56,7 @@ Grab the latest release from [GitHub Releases](https://github.com/jokwa135/clack
 
 ### Screen recordings
 
-On Windows the glass is drawn from what is behind the window, so CLACKit hides itself from screen capture and reappears while you take a screenshot. To show it in recordings or screen shares, start it with the environment variable `CLACKIT_REVEAL=1`.
+With **Glass** turned on in Settings (Windows, off by default), the window is drawn from what is behind it, so CLACKit hides itself from screen capture and reappears while you take a screenshot. To show it in recordings or screen shares, start it with the environment variable `CLACKIT_REVEAL=1`.
 
 ## Building from Source
 

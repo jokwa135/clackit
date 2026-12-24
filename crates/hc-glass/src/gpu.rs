@@ -198,7 +198,7 @@ impl GpuRenderer {
             device.CreateBuffer(&cb_desc, None, Some(&mut cb))?;
 
             let d2d = D2dContext::new(&dxgi_dev)?;
-            let mut renderer = Self {
+            Ok(Self {
                 device,
                 ctx,
                 factory,
@@ -215,9 +215,7 @@ impl GpuRenderer {
                 desktop_srv: None,
                 desktop_size: (0, 0),
                 desktop_origin: (0, 0),
-            };
-            let _ = renderer.init_duplication();
-            Ok(renderer)
+            })
         }
     }
 
@@ -424,6 +422,14 @@ impl GpuRenderer {
         self.dupl = None;
     }
 
+    /// Stops capturing and frees the last frame, for when the glass is turned off.
+    pub fn release_desktop(&mut self) {
+        self.dupl = None;
+        self.desktop_copy = None;
+        self.desktop_srv = None;
+        self.desktop_size = (0, 0);
+    }
+
     /// Copies the latest desktop frame, if there is a new one.
     pub fn capture_desktop(&mut self) {
         if self.dupl.is_none() && self.init_duplication().is_err() {
@@ -495,7 +501,7 @@ impl GpuRenderer {
         }
     }
 
-    /// Draws one frame: the glass, then the UI on the same backbuffer, then a single `Present`.
+    /// Draws one frame: the glass if it is on, then the UI on the same backbuffer, then a single `Present`.
     /// An error usually means the graphics device was lost, so the renderer has to be recreated.
     pub fn render_with_ui(
         &mut self,
@@ -507,7 +513,9 @@ impl GpuRenderer {
     ) -> Result<()> {
         let (rect, win_w, win_h) = window_bounds(surf.hwnd);
         self.ensure_surface_size(surf, win_w, win_h)?;
-        self.ensure_region_pyramid(surf, win_w, win_h)?;
+        if opts.enabled {
+            self.ensure_region_pyramid(surf, win_w, win_h)?;
+        }
 
         let scale = opts.scale.max(0.5);
         let frost_sigma = look.frost.clamp(0.0, 1.0) * 20.0;
@@ -544,7 +552,9 @@ impl GpuRenderer {
             let clear = [0.0f32, 0.0, 0.0, 0.0];
             self.ctx.ClearRenderTargetView(&surf.rtv, &clear);
 
-            if let Some(desk_srv) = self.desktop_srv.clone() {
+            if opts.enabled
+                && let Some(desk_srv) = self.desktop_srv.clone()
+            {
                 self.ctx.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
                 self.ctx.VSSetShader(&self.vs, None);
                 self.ctx.PSSetSamplers(0, Some(&[Some(self.sampler.clone())]));

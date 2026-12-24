@@ -8,7 +8,7 @@ use hc_audio::mixer::WAVE_SLOTS;
 use hc_audio::settings::{BoardMod, KeyboardLayout, MouseClickMode, Settings};
 use hc_glass::d2d::Color;
 
-use crate::ui::{ClackUi, DROPDOWN_ROW_H, HERO_RECT, HitTarget, PICKER_RECT, SliderId, UiRect, in_rect};
+use crate::ui::{ClackUi, DROPDOWN_ROW_H, HAS_GLASS, HERO_RECT, HitTarget, PICKER_RECT, SliderId, UiRect, in_rect};
 
 #[derive(Clone, Copy, Debug)]
 pub struct SmoothVal {
@@ -136,8 +136,8 @@ pub struct MotionState {
     /// Smooth hover/press states: 0=Gear, 1=Min, 2=Close, 3=SwitchPicker, 4=HeroKeycap, 5=TestBtn
     pub btn_hover: [SmoothVal; 6],
     pub btn_press: [SmoothVal; 6],
-    /// Animated checkboxes: 0=Tray, 1=Startup, 2=Fullscreen, 3=WPM
-    pub cb_anim: [SmoothVal; 4],
+    /// Animated checkboxes: 0=Tray, 1=Startup, 2=Fullscreen, 3=WPM, 4=Glass
+    pub cb_anim: [SmoothVal; 5],
     pub dropdown_hover_y: SmoothVal,
     pub dropdown_hover_alpha: SmoothVal,
     pub dropdown_scroll_anim: SmoothVal,
@@ -199,7 +199,7 @@ impl MotionState {
             ],
             btn_hover: [SmoothVal::new(0.0, 20.0); 6],
             btn_press: [SmoothVal::new(0.0, 28.0); 6],
-            cb_anim: [SmoothVal::new(0.0, 20.0); 4],
+            cb_anim: [SmoothVal::new(0.0, 20.0); 5],
             dropdown_hover_y: SmoothVal::new(0.0, 26.0),
             dropdown_hover_alpha: SmoothVal::new(0.0, 22.0),
             dropdown_scroll_anim: SmoothVal::new(0.0, 22.0),
@@ -439,8 +439,13 @@ impl MotionState {
     }
 
     /// Checkbox states in `cb_anim` order.
-    fn checkboxes(s: &Settings) -> [bool; 4] {
-        [s.minimize_to_tray, s.launch_at_startup, s.auto_pause_fullscreen, s.show_wpm]
+    fn checkboxes(s: &Settings) -> [bool; 5] {
+        [s.minimize_to_tray, s.launch_at_startup, s.auto_pause_fullscreen, s.show_wpm, HAS_GLASS && s.glass]
+    }
+
+    /// How much of the glass shows: 0.0 = solid window, 1.0 = glass, in between while switching.
+    pub fn glass(&self) -> f32 {
+        self.cb_anim[4].value.clamp(0.0, 1.0)
     }
 
     pub fn snap_checkboxes(&mut self, s: &Settings) {

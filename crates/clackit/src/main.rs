@@ -675,6 +675,13 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                         }
                         app.save_settings();
                     }
+                    HitTarget::SettingsGlass => {
+                        {
+                            let mut s = app.settings.write();
+                            s.glass = !s.glass;
+                        }
+                        app.save_settings();
+                    }
                     HitTarget::SettingsStarGithub => open_external_url("https://github.com/jokwa135/clackit"),
                     HitTarget::SettingsBuyCoffee => open_external_url("https://buymeacoffee.com/jokwa135"),
                     HitTarget::PowerToggle => app.toggle_enabled(),
@@ -1303,6 +1310,7 @@ pub fn run() {
         let mut should_quit = false;
         let mut is_visible = true;
         let mut dark_mode = true;
+        let mut glass = false;
         let mut animating = true;
 
         with_app(|app| {
@@ -1428,6 +1436,7 @@ pub fn run() {
             // SAFETY: only reads the state of a window this thread owns.
             is_visible = app.visible && !unsafe { IsIconic(hwnd) }.as_bool();
             dark_mode = app.settings.read().dark_mode;
+            glass = app.motion.glass() > 0.0;
             animating = app.motion.active || app.engine.is_demo_playing();
         });
 
@@ -1448,12 +1457,12 @@ pub fn run() {
             continue;
         }
 
-        let revealed = capture_guard.update(gpu);
-        if !revealed && last_capture.is_none_or(|t| now.duration_since(t) >= Duration::from_millis(66)) {
+        let skip_capture = capture_guard.update(gpu, glass);
+        if !skip_capture && last_capture.is_none_or(|t| now.duration_since(t) >= Duration::from_millis(66)) {
             gpu.capture_desktop();
             last_capture = Some(now);
         }
-        let opts = GlassOptions { dark: dark_mode, scale: dpi_scale(hwnd.0 as isize), radius: WIN_RADIUS };
+        let opts = GlassOptions { enabled: glass, dark: dark_mode, scale: dpi_scale(hwnd.0 as isize), radius: WIN_RADIUS };
         let drawn = with_app(|app| {
             let snap = app.settings.read().clone();
             let demo = app.engine.is_demo_playing();
