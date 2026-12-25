@@ -70,7 +70,7 @@ MIT. The sound recordings come from [kbsim](https://github.com/tplai/kbsim) (Tho
 
 ## Code Signing Policy
 
-Releases up to and including v1.1.1 are not signed yet. Once signing is active, free code signing for Windows releases is provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
+Releases up to and including v1.1.2 are not signed yet. Once signing is active, free code signing for Windows releases is provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
 
 - **Maintainer / Approver:** Joshua Santillan (`jokwa135`)
 - **Privacy:** CLACKit runs 100% locally and does not collect, store, or transmit any personal data, keystrokes, or telemetry over the network.

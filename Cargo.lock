@@ -336,7 +336,7 @@ checksum = "f079e83a288787bcd14a6aea84cee5c87a67c5a3e660c30f557a3d24761b3527"
 
 [[package]]
 name = "clackit"
-version = "1.1.1"
+version = "1.1.2"
 dependencies = [
  "anyhow",
  "core-foundation",
@@ -884,7 +884,7 @@ checksum = "735eaa21a6a5ffb2e84362faaeb90c05ba8e19797ca30428478cb6ea3a4921bc"
 
 [[package]]
 name = "hc-audio"
-version = "1.1.1"
+version = "1.1.2"
 dependencies = [
  "anyhow",
  "cpal",
@@ -903,7 +903,7 @@ dependencies = [
 
 [[package]]
 name = "hc-glass"
-version = "1.1.1"
+version = "1.1.2"
 dependencies = [
  "anyhow",
  "fontdue",
