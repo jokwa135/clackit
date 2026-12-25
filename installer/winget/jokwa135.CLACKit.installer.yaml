@@ -1,12 +1,12 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.6.0.schema.json
 
 PackageIdentifier: jokwa135.CLACKit
-PackageVersion: 1.1.1
+PackageVersion: 1.1.2
 InstallerType: inno
 Scope: user
 Installers:
   - Architecture: x64
-    InstallerUrl: https://github.com/jokwa135/clackit/releases/download/v1.1.1/CLACKit-1.1.1-windows-x64-setup.exe
-    InstallerSha256: 90717046B0F78F18179472E82689E6C2E6CAFD572FC237072DE93775EEBC0B26
+    InstallerUrl: https://github.com/jokwa135/clackit/releases/download/v1.1.2/CLACKit-1.1.2-windows-x64-setup.exe
+    InstallerSha256: 2BB8F32AA2B8EE40028D1A07385CAD2FBB5C78AAB77EAF1407ADDF5BE4FC8EC5
 ManifestType: installer
 ManifestVersion: 1.6.0
