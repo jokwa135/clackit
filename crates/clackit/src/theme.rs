@@ -1,5 +1,4 @@
-//! Native Direct2D theme palette over HyperGlass liquid glass,
-//! syncing automatically with RustyFiles' active `theme.toml`.
+//! Colors and fonts, following RustyFiles' active `theme.toml` when it is installed.
 
 use hc_audio::settings::Settings;
 use hc_glass::d2d::Color;
@@ -9,6 +8,8 @@ pub const FONT_MONO: &str = "GoldmanUI";
 
 #[derive(Clone, Copy, Debug)]
 pub struct Palette {
+    /// Opaque window background, used when the glass is off.
+    pub base: Color,
     pub glass_wash: Color,
     pub header_wash: Color,
     pub console_wash: Color,
@@ -28,6 +29,7 @@ impl Palette {
         let mut p = Self::neutral(dark);
         if let Some(st) = &s.synced_theme {
             if let Some(c) = st.window_bg {
+                p.base = Color::from_rgba_u32(c).with_alpha(1.0);
                 p.glass_wash = Color::from_rgba_u32(c).with_alpha(if dark { 0.44 } else { 0.56 });
             }
             if let Some(c) = st.sidebar_bg {
@@ -55,6 +57,7 @@ impl Palette {
     pub fn neutral(dark: bool) -> Self {
         if dark {
             Self {
+                base: Color::rgb(0.055, 0.055, 0.060),
                 glass_wash: Color::rgba(0.08, 0.08, 0.08, 0.46),
                 header_wash: Color::rgba(0.05, 0.05, 0.05, 0.52),
                 console_wash: Color::rgba(0.06, 0.06, 0.06, 0.56),
@@ -69,6 +72,7 @@ impl Palette {
             }
         } else {
             Self {
+                base: Color::rgb(0.95, 0.95, 0.955),
                 glass_wash: Color::rgba(0.96, 0.96, 0.96, 0.56),
                 header_wash: Color::rgba(0.92, 0.92, 0.92, 0.62),
                 console_wash: Color::rgba(0.90, 0.90, 0.90, 0.66),

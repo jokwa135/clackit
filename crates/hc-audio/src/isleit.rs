@@ -1,9 +1,9 @@
 //! Optional live integration bridge to ISLEit (Dynamic Island companion).
 //!
-//! Discovers ISLEit's loopback JSON-RPC 2.0 server (`rpc.json`) if running, registers
-//! CLACKit as a live plugin card, updates the card on switch/volume/power changes,
+//! Discovers ISLEit's loopback JSON-RPC 2.0 server (`rpc.json`) if running, keeps CLACKit's
+//! card up to date on switch/volume/power changes,
 //! fires ephemeral Dynamic Island toasts on switch or power toggles, and removes the card on exit.
-//! Silently no-ops with zero overhead when ISLEit is not installed or not running.
+//! Does nothing when ISLEit is not installed or not running.
 
 use std::io::Write;
 use std::net::{SocketAddr, TcpStream};
@@ -126,42 +126,9 @@ fn widget_payload(
     })
 }
 
-/// Registers CLACKit in ISLEit's Plugins tab and pushes its initial live dashboard card.
-pub fn register_and_push(
-    pack_name: &'static str,
-    category: &'static str,
-    enabled: bool,
-    volume: f32,
-    stem_rgba: u32,
-) {
-    let accent = rgba_to_hex(stem_rgba);
-    let cmd = current_exe_cmd();
-    std::thread::spawn(move || {
-        let Some((port, token)) = find_isleit_rpc() else {
-            return;
-        };
-        let _ = send_rpc_sync(
-            port,
-            &token,
-            "isleit.registerPlugin",
-            json!({
-                "id": "clackit",
-                "name": "CLACKit",
-                "description": "Mechanical keyboard acoustic synthesizer",
-                "command": cmd,
-                "accent": accent,
-                "source": "clackit",
-                "enabled": enabled,
-            }),
-        );
-        let payload = widget_payload(pack_name, category, enabled, volume, &accent, &cmd);
-        let _ = send_rpc_sync(port, &token, "isleit.pushWidget", payload);
-    });
-}
-
 /// Pushes an updated live CLACKit card (and optional Dynamic Island toast) to ISLEit.
 pub fn push_state(
-    pack_name: &'static str,
+    pack_name: String,
     category: &'static str,
     enabled: bool,
     volume: f32,
@@ -174,7 +141,7 @@ pub fn push_state(
         let Some((port, token)) = find_isleit_rpc() else {
             return;
         };
-        let payload = widget_payload(pack_name, category, enabled, volume, &accent, &cmd);
+        let payload = widget_payload(&pack_name, category, enabled, volume, &accent, &cmd);
         if !send_rpc_sync(port, &token, "isleit.pushWidget", payload) {
             return;
         }

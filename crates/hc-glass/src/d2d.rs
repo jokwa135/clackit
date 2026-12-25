@@ -1,8 +1,5 @@
-//! Hardware-accelerated Direct2D + DirectWrite canvas bound directly to the same
-//! D3D11 device and DXGI swapchain as HyperGlass (`hi-glass`).
-//!
-//! Draws crisp vector UI, rounded capsules, progress arcs, and ClearType/grayscale DirectWrite
-//! text directly onto the HyperGlass backbuffer in a single `Present` (zero glass-vs-UI lag).
+//! Direct2D + DirectWrite canvas that draws the UI onto the same swapchain as the glass, so both
+//! are shown in a single `Present`.
 
 #![allow(unsafe_op_in_unsafe_fn)]
 
@@ -22,21 +19,25 @@ use windows::Win32::Graphics::Direct2D::{
     D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, D2D1_LAYER_OPTIONS1_NONE, D2D1_LAYER_PARAMETERS1,
     D2D1_LINE_JOIN_ROUND, D2D1_ROUNDED_RECT, D2D1_STROKE_STYLE_PROPERTIES1,
     D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, D2D1CreateFactory,
-    ID2D1Bitmap1, ID2D1Device, ID2D1DeviceContext, ID2D1Factory1, ID2D1SolidColorBrush,
+    ID2D1Bitmap1, ID2D1Device, ID2D1DeviceContext, ID2D1Factory1, ID2D1Geometry,
+    ID2D1SolidColorBrush,
     ID2D1StrokeStyle,
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
     DWRITE_FONT_WEIGHT, DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_WEIGHT_MEDIUM,
     DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-    DWRITE_PARAGRAPH_ALIGNMENT_NEAR, DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING,
+    DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING,
     DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER,
-    DWRITE_WORD_WRAPPING_NO_WRAP, DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat,
+    DWRITE_WORD_WRAPPING_NO_WRAP, DWriteCreateFactory, IDWriteFactory5, IDWriteFontCollection,
+    IDWriteInMemoryFontFileLoader, IDWriteTextFormat, IDWriteTextLayout,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Dxgi::{IDXGIDevice, IDXGISurface};
 use windows_core::{Interface, PCWSTR, w};
 use windows_numerics::{Matrix3x2, Vector2};
+
+use crate::{UI_FONT_DATA, UI_FONT_FAMILY};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Color {
@@ -55,10 +56,6 @@ impl Color {
         Self { r, g, b, a: 1.0 }
     }
 
-    pub fn from_rgb_arr(rgb: [f32; 3], a: f32) -> Self {
-        Self { r: rgb[0], g: rgb[1], b: rgb[2], a }
-    }
-
     pub fn from_rgba_u32(v: u32) -> Self {
         Self {
             r: ((v >> 24) & 0xFF) as f32 / 255.0,
@@ -66,21 +63,6 @@ impl Color {
             b: ((v >> 8) & 0xFF) as f32 / 255.0,
             a: (v & 0xFF) as f32 / 255.0,
         }
-    }
-
-    pub fn from_hex(hex: &str, alpha: f32) -> Self {
-        let h = hex.trim().trim_start_matches('#');
-        if h.len() >= 6
-            && let Ok(v) = u32::from_str_radix(&h[..6], 16)
-        {
-            return Self {
-                r: ((v >> 16) & 0xFF) as f32 / 255.0,
-                g: ((v >> 8) & 0xFF) as f32 / 255.0,
-                b: (v & 0xFF) as f32 / 255.0,
-                a: alpha,
-            };
-        }
-        Self::rgba(0.81, 0.76, 0.65, alpha)
     }
 
     pub fn with_alpha(mut self, a: f32) -> Self {
@@ -133,25 +115,60 @@ impl FontWeight {
     }
 }
 
-#[derive(Hash, PartialEq, Eq)]
+#[derive(Clone, Hash, PartialEq, Eq)]
 struct FormatKey {
     family: String,
     size_tenths: u32,
     weight: u8,
     align: u8,
-    vcenter: bool,
 }
+
+#[derive(Hash, PartialEq, Eq)]
+struct LayoutKey {
+    format: FormatKey,
+    text: String,
+    /// Width and height in tenths of a DIP.
+    size: (u32, u32),
+}
+
+/// Text whose size is being animated adds many entries, so the cache starts over when it is full.
+const MAX_CACHED_LAYOUTS: usize = 512;
 
 pub struct D2dContext {
     pub factory: ID2D1Factory1,
     pub _device: ID2D1Device,
     pub ctx: ID2D1DeviceContext,
-    pub dwrite: IDWriteFactory,
+    dwrite: IDWriteFactory5,
+    ui_fonts: IDWriteFontCollection,
+    /// Serves `ui_fonts`, so it has to live as long.
+    _font_loader: IDWriteInMemoryFontFileLoader,
     brush: ID2D1SolidColorBrush,
     round_stroke: ID2D1StrokeStyle,
     formats: HashMap<FormatKey, IDWriteTextFormat>,
+    layouts: HashMap<LayoutKey, IDWriteTextLayout>,
     bitmaps: HashMap<String, ID2D1Bitmap1>,
     tinted_cache: HashMap<String, (ID2D1Bitmap1, u32)>,
+}
+
+/// Makes the embedded UI font available to DirectWrite without installing it.
+fn load_ui_fonts(
+    dwrite: &IDWriteFactory5,
+) -> Result<(IDWriteFontCollection, IDWriteInMemoryFontFileLoader)> {
+    // SAFETY: the font data is `'static`, so it needs no owner object to keep it alive.
+    unsafe {
+        let loader = dwrite.CreateInMemoryFontFileLoader()?;
+        dwrite.RegisterFontFileLoader(&loader)?;
+        let file = loader.CreateInMemoryFontFileReference(
+            dwrite,
+            UI_FONT_DATA.as_ptr().cast(),
+            UI_FONT_DATA.len() as u32,
+            None,
+        )?;
+        let builder = dwrite.CreateFontSetBuilder()?;
+        builder.AddFontFile(&file)?;
+        let fonts = dwrite.CreateFontCollectionFromFontSet(&builder.CreateFontSet()?)?;
+        Ok((fonts.cast()?, loader))
+    }
 }
 
 impl D2dContext {
@@ -164,7 +181,8 @@ impl D2dContext {
             let ctx = device.CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)?;
             ctx.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
 
-            let dwrite: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
+            let dwrite: IDWriteFactory5 = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
+            let (ui_fonts, font_loader) = load_ui_fonts(&dwrite)?;
             let brush = ctx.CreateSolidColorBrush(&Color::rgb(1.0, 1.0, 1.0).to_d2d(), None)?;
 
             let stroke_props = D2D1_STROKE_STYLE_PROPERTIES1 {
@@ -180,9 +198,12 @@ impl D2dContext {
                 _device: device,
                 ctx,
                 dwrite,
+                ui_fonts,
+                _font_loader: font_loader,
                 brush,
                 round_stroke,
                 formats: HashMap::new(),
+                layouts: HashMap::new(),
                 bitmaps: HashMap::new(),
                 tinted_cache: HashMap::new(),
             })
@@ -205,36 +226,61 @@ impl D2dContext {
         }
     }
 
-    fn get_format(
+    /// Laying out text is the most expensive part of drawing it, so finished layouts are kept.
+    fn get_layout(
         &mut self,
         family: &str,
+        text: &str,
         size: f32,
         weight: FontWeight,
         align: TextAlign,
-        vcenter: bool,
-    ) -> Option<IDWriteTextFormat> {
-        let align_k = match align {
+        w: f32,
+        h: f32,
+    ) -> Option<IDWriteTextLayout> {
+        let align_key = match align {
             TextAlign::Left => 0,
             TextAlign::Center => 1,
             TextAlign::Right => 2,
         };
-        let key = FormatKey {
+        let format = FormatKey {
             family: family.to_string(),
             size_tenths: (size * 10.0).round().max(40.0) as u32,
             weight: weight.key(),
-            align: align_k,
-            vcenter,
+            align: align_key,
         };
+        let tenths = |v: f32| (v * 10.0).round() as u32;
+        let key = LayoutKey { format: format.clone(), text: text.to_string(), size: (tenths(w), tenths(h)) };
+        if let Some(layout) = self.layouts.get(&key) {
+            return Some(layout.clone());
+        }
+        let fmt = self.get_format(format, size, weight, align)?;
+        let wide: Vec<u16> = text.encode_utf16().collect();
+        // SAFETY: `wide` and `fmt` are valid for the duration of the call.
+        let layout = unsafe { self.dwrite.CreateTextLayout(&wide, &fmt, w, h) }.ok()?;
+        if self.layouts.len() >= MAX_CACHED_LAYOUTS {
+            self.layouts.clear();
+        }
+        self.layouts.insert(key, layout.clone());
+        Some(layout)
+    }
+
+    fn get_format(
+        &mut self,
+        key: FormatKey,
+        size: f32,
+        weight: FontWeight,
+        align: TextAlign,
+    ) -> Option<IDWriteTextFormat> {
         if let Some(fmt) = self.formats.get(&key) {
             return Some(fmt.clone());
         }
         unsafe {
-            let fam_w: Vec<u16> = family.encode_utf16().chain(std::iter::once(0)).collect();
+            let fam_w: Vec<u16> = key.family.encode_utf16().chain(std::iter::once(0)).collect();
             let fmt = self
                 .dwrite
                 .CreateTextFormat(
                     PCWSTR(fam_w.as_ptr()),
-                    None,
+                    (key.family == UI_FONT_FAMILY).then_some(&self.ui_fonts),
                     weight.to_dwrite(),
                     DWRITE_FONT_STYLE_NORMAL,
                     DWRITE_FONT_STRETCH_NORMAL,
@@ -247,11 +293,7 @@ impl D2dContext {
                 TextAlign::Center => DWRITE_TEXT_ALIGNMENT_CENTER,
                 TextAlign::Right => DWRITE_TEXT_ALIGNMENT_TRAILING,
             });
-            let _ = fmt.SetParagraphAlignment(if vcenter {
-                DWRITE_PARAGRAPH_ALIGNMENT_CENTER
-            } else {
-                DWRITE_PARAGRAPH_ALIGNMENT_NEAR
-            });
+            let _ = fmt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
             let _ = fmt.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
             let trimming = DWRITE_TRIMMING {
                 granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
@@ -271,7 +313,8 @@ pub struct Canvas<'a> {
     d2d: &'a mut D2dContext,
     scale: f32,
     default_font: String,
-    clip_depth: u32,
+    /// One entry per `push_clip_round_rect`; `false` if no layer could be created for it.
+    clips: Vec<bool>,
 }
 
 impl<'a> Canvas<'a> {
@@ -291,7 +334,7 @@ impl<'a> Canvas<'a> {
             d2d,
             scale: s,
             default_font: font.to_string(),
-            clip_depth: 0,
+            clips: Vec::new(),
         }
     }
 
@@ -328,20 +371,24 @@ impl<'a> Canvas<'a> {
         }
     }
 
+    /// Every call needs a matching `pop_clip`. An empty rectangle hides everything drawn inside it.
     pub fn push_clip_round_rect(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32) {
-        if w <= 1.0 || h <= 1.0 {
-            return;
-        }
+        let rr = D2D1_ROUNDED_RECT {
+            rect: D2D_RECT_F { left: x, top: y, right: x + w.max(0.0), bottom: y + h.max(0.0) },
+            radiusX: r,
+            radiusY: r,
+        };
         unsafe {
-            let rr = D2D1_ROUNDED_RECT {
-                rect: D2D_RECT_F { left: x, top: y, right: x + w, bottom: y + h },
-                radiusX: r,
-                radiusY: r,
-            };
-            if let Ok(geom) = self.d2d.factory.CreateRoundedRectangleGeometry(&rr) {
-                let params = D2D1_LAYER_PARAMETERS1 {
+            let geometry = self
+                .d2d
+                .factory
+                .CreateRoundedRectangleGeometry(&rr)
+                .and_then(|g| g.cast::<ID2D1Geometry>());
+            let pushed = geometry.is_ok();
+            if let Ok(geometry) = geometry {
+                let mut params = D2D1_LAYER_PARAMETERS1 {
                     contentBounds: rr.rect,
-                    geometricMask: std::mem::ManuallyDrop::new(Some(geom.cast().unwrap())),
+                    geometricMask: std::mem::ManuallyDrop::new(Some(geometry)),
                     maskAntialiasMode: Default::default(),
                     maskTransform: Matrix3x2::identity(),
                     opacity: 1.0,
@@ -349,20 +396,18 @@ impl<'a> Canvas<'a> {
                     layerOptions: D2D1_LAYER_OPTIONS1_NONE,
                 };
                 self.d2d.ctx.PushLayer(&params, None);
-                // Drop the ManuallyDrop COM ref now that PushLayer AddRef'd it
-                let mut mask = params.geometricMask;
-                std::mem::ManuallyDrop::drop(&mut mask);
-                self.clip_depth += 1;
+                // PushLayer took its own reference
+                std::mem::ManuallyDrop::drop(&mut params.geometricMask);
             }
+            self.clips.push(pushed);
         }
     }
 
     pub fn pop_clip(&mut self) {
-        if self.clip_depth > 0 {
+        if self.clips.pop() == Some(true) {
             unsafe {
                 self.d2d.ctx.PopLayer();
             }
-            self.clip_depth -= 1;
         }
     }
 
@@ -558,19 +603,16 @@ impl<'a> Canvas<'a> {
         if text.is_empty() || color.a <= 0.002 || w <= 1.0 || h <= 1.0 {
             return;
         }
-        let Some(fmt) = self.d2d.get_format(family, size, weight, align, true) else {
+        let Some(layout) = self.d2d.get_layout(family, text, size, weight, align, w, h) else {
             return;
         };
-        let wide: Vec<u16> = text.encode_utf16().collect();
         unsafe {
             self.d2d.brush.SetColor(&color.to_d2d());
-            self.d2d.ctx.DrawText(
-                &wide,
-                &fmt,
-                &D2D_RECT_F { left: x, top: y, right: x + w, bottom: y + h },
+            self.d2d.ctx.DrawTextLayout(
+                Vector2 { X: x, Y: y },
+                &layout,
                 &self.d2d.brush,
                 D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                Default::default(),
             );
         }
     }
@@ -724,59 +766,33 @@ impl<'a> Canvas<'a> {
         color: Color,
         align: TextAlign,
     ) {
-        if text.is_empty() || color.a <= 0.002 || w <= 1.0 || h <= 1.0 {
-            return;
-        }
-        let fam = self.default_font.clone();
-        let Some(fmt) = self.d2d.get_format(&fam, size, weight, align, true) else {
-            return;
-        };
-        let wide: Vec<u16> = text.encode_utf16().collect();
-        unsafe {
-            self.d2d.brush.SetColor(&color.to_d2d());
-            self.d2d.ctx.DrawText(
-                &wide,
-                &fmt,
-                &D2D_RECT_F { left: x, top: y, right: x + w, bottom: y + h },
-                &self.d2d.brush,
-                D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                Default::default(),
-            );
-        }
-    }
-
-    /// Draws crisp text with an optional luminous GPU glow halo.
-    pub fn draw_glow_text(
-        &mut self,
-        text: &str,
-        x: f32,
-        y: f32,
-        w: f32,
-        h: f32,
-        size: f32,
-        weight: FontWeight,
-        color: Color,
-        glow: Option<([f32; 3], f32)>,
-        align: TextAlign,
-    ) {
-        if let Some((rgb, intensity)) = glow
-            && intensity > 0.02
-        {
-            let ga = (intensity * 0.24 * color.a).clamp(0.0, 0.35);
-            let gc = Color::from_rgb_arr(rgb, ga);
-            let off = 1.2 + intensity * 1.4;
-            for (dx, dy) in [(-off, 0.0), (off, 0.0), (0.0, -off), (0.0, off)] {
-                self.draw_text(text, x + dx, y + dy, w, h, size, weight, gc, align);
-            }
-        }
-        self.draw_text(text, x, y, w, h, size, weight, color, align);
+        let family = self.default_font.clone();
+        self.draw_text_font(&family, text, x, y, w, h, size, weight, color, align);
     }
 }
 
 impl Drop for Canvas<'_> {
     fn drop(&mut self) {
-        while self.clip_depth > 0 {
+        while !self.clips.is_empty() {
             self.pop_clip();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn embedded_font_loads_without_being_installed() {
+        unsafe {
+            let dwrite: IDWriteFactory5 = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED).unwrap();
+            let (fonts, _loader) = load_ui_fonts(&dwrite).unwrap();
+            let name: Vec<u16> = UI_FONT_FAMILY.encode_utf16().chain(std::iter::once(0)).collect();
+            let (mut index, mut exists) = (0, Default::default());
+            fonts.FindFamilyName(PCWSTR(name.as_ptr()), &mut index, &mut exists).unwrap();
+            assert_eq!(fonts.GetFontFamilyCount(), 1);
+            assert!(exists.as_bool());
         }
     }
 }

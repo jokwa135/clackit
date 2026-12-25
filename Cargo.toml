@@ -15,6 +15,10 @@ repository = "https://github.com/jokwa135/clackit"
 description = "Standalone mechanical keyboard acoustic synthesizer for Windows, macOS, and Linux"
 publish = false
 
+[workspace.lints.clippy]
+# Drawing helpers take plain coordinates
+too_many_arguments = "allow"
+
 [workspace.dependencies]
 hc-audio = { path = "crates/hc-audio" }
 hc-glass = { path = "crates/hc-glass" }
@@ -49,6 +53,7 @@ windows = { version = "0.62", features = [
     "Win32_System_Com_StructuredStorage",
     "Win32_System_LibraryLoader",
     "Win32_System_Registry",
+    "Win32_System_SystemInformation",
     "Win32_System_Threading",
     "Win32_System_Variant",
     "Win32_UI_Controls_Dialogs",
@@ -58,7 +63,6 @@ windows = { version = "0.62", features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 windows-core = "0.62"
-windows-collections = "0.3"
 windows-numerics = "0.3"
 
 [profile.dev]

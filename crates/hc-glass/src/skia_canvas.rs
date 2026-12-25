@@ -66,48 +66,29 @@ pub enum TextAlign {
     Right,
 }
 
+/// The embedded UI font, plus a system font for characters it lacks (custom pack names).
 struct FontBank {
-    regular: Option<Font>,
-    bold: Option<Font>,
+    ui: Font,
+    fallback: Option<Font>,
 }
 
 static FONTS: OnceLock<FontBank> = OnceLock::new();
 
 fn fonts() -> &'static FontBank {
     FONTS.get_or_init(|| {
-        let regular_candidates = [
+        let candidates = [
             "/System/Library/Fonts/SFNS.ttf",
+            "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
             "/System/Library/Fonts/Supplemental/Arial.ttf",
-            "/System/Library/Fonts/Helvetica.ttc",
-            "/Library/Fonts/Arial.ttf",
             "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            "/usr/share/fonts/TTF/DejaVuSans.ttf",
+            "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf",
         ];
-        let bold_candidates = [
-            "/System/Library/Fonts/SFNS.ttf",
-            "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
-            "/System/Library/Fonts/Helvetica.ttc",
-            "/Library/Fonts/Arial Bold.ttf",
-            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
-        ];
-        let load = |paths: &[&str]| -> Option<Font> {
-            for p in paths {
-                if let Ok(bytes) = std::fs::read(p) {
-                    if let Ok(f) = Font::from_bytes(bytes, FontSettings::default()) {
-                        return Some(f);
-                    }
-                }
-            }
-            None
-        };
-        let regular = load(&regular_candidates);
-        let bold = load(&bold_candidates).or_else(|| {
-            regular_candidates.iter().find_map(|p| {
-                std::fs::read(p)
-                    .ok()
-                    .and_then(|b| Font::from_bytes(b, FontSettings::default()).ok())
-            })
-        });
-        FontBank { regular, bold }
+        let load = |bytes: &[u8]| Font::from_bytes(bytes, FontSettings::default());
+        FontBank {
+            ui: load(crate::UI_FONT_DATA).expect("the embedded UI font is valid"),
+            fallback: candidates.iter().find_map(|p| load(&std::fs::read(p).ok()?).ok()),
+        }
     })
 }
 
@@ -132,10 +113,10 @@ impl SkiaRenderer {
         let w = width_px.max(1);
         let h = height_px.max(1);
         self.scale = scale.max(1.0);
-        if self.pixmap.width() != w || self.pixmap.height() != h {
-            if let Some(pm) = Pixmap::new(w, h) {
-                self.pixmap = pm;
-            }
+        if (self.pixmap.width() != w || self.pixmap.height() != h)
+            && let Some(pm) = Pixmap::new(w, h)
+        {
+            self.pixmap = pm;
         }
     }
 
@@ -352,7 +333,6 @@ impl<'a> Canvas<'a> {
         self.draw_text_font("", text, x, y, w, h, size, weight, color, align);
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub fn draw_text_font(
         &mut self,
         _family: &str,
@@ -370,18 +350,14 @@ impl<'a> Canvas<'a> {
             return;
         }
         let bank = fonts();
-        let font = match weight {
-            FontWeight::Bold | FontWeight::SemiBold => bank.bold.as_ref().or(bank.regular.as_ref()),
-            _ => bank.regular.as_ref().or(bank.bold.as_ref()),
-        };
-        let Some(font) = font else {
-            return;
-        };
+        // The font has one weight, so heavier text is thickened
+        let heavy = matches!(weight, FontWeight::SemiBold | FontWeight::Bold);
 
-        let px_size = (size * self.scale * 1.12).max(6.0);
+        let px_size = (size * self.scale).max(6.0);
         let mut glyphs = Vec::with_capacity(text.len());
         let mut total_adv = 0.0f32;
         for ch in text.chars() {
+            let font = bank.fallback.as_ref().filter(|_| !bank.ui.has_glyph(ch)).unwrap_or(&bank.ui);
             let (m, bmp) = font.rasterize(ch, px_size);
             total_adv += m.advance_width;
             glyphs.push((m, bmp));
@@ -404,9 +380,9 @@ impl<'a> Canvas<'a> {
         let clip_data = self.clips.last().map(|m| m.data().to_vec());
         let data = self.pixmap.data_mut();
 
-        let sr = (color.r.clamp(0.0, 1.0) * 255.0) as f32;
-        let sg = (color.g.clamp(0.0, 1.0) * 255.0) as f32;
-        let sb = (color.b.clamp(0.0, 1.0) * 255.0) as f32;
+        let sr = color.r.clamp(0.0, 1.0) * 255.0;
+        let sg = color.g.clamp(0.0, 1.0) * 255.0;
+        let sb = color.b.clamp(0.0, 1.0) * 255.0;
         let sa_base = color.a.clamp(0.0, 1.0);
 
         let mut cursor_x = start_x;
@@ -418,12 +394,16 @@ impl<'a> Canvas<'a> {
                 if py < 0 || py >= ph {
                     continue;
                 }
-                for col in 0..m.width {
+                for col in 0..m.width + usize::from(heavy) {
                     let px = gx + col as i32;
                     if px < 0 || px >= pw {
                         continue;
                     }
-                    let cov = bmp[row * m.width + col] as f32 / 255.0;
+                    let at = |c: usize| if c < m.width { bmp[row * m.width + c] as f32 / 255.0 } else { 0.0 };
+                    let mut cov = at(col);
+                    if heavy && col > 0 {
+                        cov = cov.max(at(col - 1) * 0.5);
+                    }
                     if cov <= 0.002 {
                         continue;
                     }
@@ -449,7 +429,6 @@ impl<'a> Canvas<'a> {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub fn draw_bgra_bitmap(
         &mut self,
         key: &'static str,
@@ -464,7 +443,7 @@ impl<'a> Canvas<'a> {
     ) {
         let pm = self.bmp_cache.entry(key).or_insert_with(|| {
             let mut rgba = vec![0u8; bgra.len()];
-            for (dst, src) in rgba.chunks_exact_mut(4).zip(bgra.chunks_exact(4)) {
+            for (dst, src) in rgba.as_chunks_mut::<4>().0.iter_mut().zip(bgra.as_chunks::<4>().0) {
                 dst[0] = src[2]; // R
                 dst[1] = src[1]; // G
                 dst[2] = src[0]; // B
@@ -483,7 +462,6 @@ impl<'a> Canvas<'a> {
         self.pixmap.draw_pixmap(0, 0, pm.as_ref(), &paint, t, self.clips.last());
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub fn draw_tinted_mask(
         &mut self,
         _key: &'static str,

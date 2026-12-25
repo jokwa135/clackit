@@ -41,13 +41,31 @@ Name: "autostart"; Description: "Launch CLACKit automatically when Windows start
 [Files]
 Source: "..\..\target\release\clackit.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\..\THIRD_PARTY_NOTICES.md"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\CLACKit"; Filename: "{app}\clackit.exe"
 Name: "{autodesktop}\CLACKit"; Filename: "{app}\clackit.exe"; Tasks: desktopicon
 
 [Registry]
-Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "CLACKit"; ValueData: """{app}\clackit.exe"""; Flags: uninsdeletevalue; Tasks: autostart
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "CLACKit"; ValueData: """{app}\clackit.exe"" --tray"; Tasks: autostart
 
 [Run]
 Filename: "{app}\clackit.exe"; Description: "Launch CLACKit"; Flags: nowait postinstall skipifsilent
+
+[UninstallRun]
+; Close the running app first, or its files stay locked
+Filename: "{app}\clackit.exe"; Parameters: "--quit"; Flags: runhidden; RunOnceId: "QuitCLACKit"
+
+[Code]
+// The app can add its own startup entry, so remove it no matter which options were picked at
+// install, unless it belongs to another copy such as the portable one
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  RunKey, Command: String;
+begin
+  RunKey := 'Software\Microsoft\Windows\CurrentVersion\Run';
+  if (CurUninstallStep = usPostUninstall) and RegQueryStringValue(HKEY_CURRENT_USER, RunKey, 'CLACKit', Command)
+    and (Pos(Lowercase(ExpandConstant('{app}\')), Lowercase(Command)) > 0) then
+    RegDeleteValue(HKEY_CURRENT_USER, RunKey, 'CLACKit');
+end;

@@ -1,23 +1,24 @@
-//! Persistent settings and live RustyFiles theme + font sync.
+//! Persistent settings, launch-at-login, and RustyFiles theme sync.
 
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
+use crate::pack::DEFAULT_PACK;
+
+/// Starts CLACKit without showing its window. Launch-at-login entries pass this.
+pub const TRAY_ARG: &str = "--tray";
+
 #[derive(Clone, Debug, Default)]
 pub struct SyncedTheme {
     pub window_bg: Option<u32>,
     pub sidebar_bg: Option<u32>,
-    pub tile_bg: Option<u32>,
-    pub tile_hover: Option<u32>,
     pub border: Option<u32>,
     pub divider: Option<u32>,
     pub text: Option<u32>,
     pub text_secondary: Option<u32>,
     pub text_tertiary: Option<u32>,
-    pub accent: Option<u32>,
-    pub accent_text: Option<u32>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -171,12 +172,12 @@ pub struct Settings {
     pub mouse_clicks: MouseClickMode,
     pub auto_pause_fullscreen: bool,
     pub show_wpm: bool,
+    /// Blurred see-through window instead of a solid one (Windows only)
+    pub glass: bool,
     pub launch_at_startup: bool,
     pub window_w: Option<f32>,
     pub window_h: Option<f32>,
 
-    #[serde(skip)]
-    pub synced_font: Option<String>,
     #[serde(skip)]
     pub synced_theme: Option<SyncedTheme>,
 }
@@ -185,7 +186,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             enabled: true,
-            pack_id: "c-mx-black-abs".into(),
+            pack_id: DEFAULT_PACK.into(),
             volume: 0.55,
             stereo: 0.60,
             release_gain: 0.75,
@@ -198,10 +199,10 @@ impl Default for Settings {
             mouse_clicks: MouseClickMode::Off,
             auto_pause_fullscreen: false,
             show_wpm: true,
+            glass: false,
             launch_at_startup: false,
             window_w: None,
             window_h: None,
-            synced_font: None,
             synced_theme: None,
         }
     }
@@ -212,66 +213,160 @@ pub fn custom_packs_dir(data_dir: &Path) -> PathBuf {
 }
 
 #[cfg(windows)]
-pub fn set_launch_at_startup(enabled: bool) -> Result<()> {
-    use windows::Win32::System::Registry::{
-        HKEY_CURRENT_USER, KEY_SET_VALUE, REG_OPTION_NON_VOLATILE, REG_SZ, RegCloseKey,
-        RegDeleteValueW, RegOpenKeyExW, RegSetValueExW,
-    };
-    use windows_core::w;
+mod startup {
+    use std::path::Path;
 
-    unsafe {
-        let mut hkey = Default::default();
-        let subkey = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
-        let st = RegOpenKeyExW(HKEY_CURRENT_USER, subkey, Some(0), KEY_SET_VALUE, &mut hkey);
-        if st.is_err() {
-            anyhow::bail!("RegOpenKeyExW failed: {:?}", st);
-        }
-        let val_name = w!("CLACKit");
-        let res = if enabled {
-            let exe = std::env::current_exe()?;
-            let quoted = format!("\"{}\"", exe.to_string_lossy());
-            let wide: Vec<u16> = quoted.encode_utf16().chain(std::iter::once(0)).collect();
-            let bytes = std::slice::from_raw_parts(wide.as_ptr() as *const u8, wide.len() * 2);
-            RegSetValueExW(hkey, val_name, Some(REG_OPTION_NON_VOLATILE.0), REG_SZ, Some(bytes))
-        } else {
-            RegDeleteValueW(hkey, val_name)
+    use anyhow::{Result, bail};
+    use windows::Win32::Foundation::ERROR_FILE_NOT_FOUND;
+    use windows::Win32::System::Registry::{
+        HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_SZ, RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW,
+    };
+    use windows_core::{PCWSTR, w};
+
+    use super::TRAY_ARG;
+
+    const RUN_KEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
+    const VALUE: PCWSTR = w!("CLACKit");
+
+    fn read() -> Option<String> {
+        let mut buf = [0u16; 1024];
+        let mut bytes = size_of_val(&buf) as u32;
+        // SAFETY: `buf` outlives the call and `bytes` holds its exact size.
+        let st = unsafe {
+            RegGetValueW(
+                HKEY_CURRENT_USER,
+                RUN_KEY,
+                VALUE,
+                RRF_RT_REG_SZ,
+                None,
+                Some(buf.as_mut_ptr().cast()),
+                Some(&mut bytes),
+            )
         };
-        let _ = RegCloseKey(hkey);
-        if enabled && res.is_err() {
-            anyhow::bail!("RegSetValueExW failed: {:?}", res);
+        if st.is_err() {
+            return None;
+        }
+        let len = (bytes as usize / 2).saturating_sub(1).min(buf.len());
+        Some(String::from_utf16_lossy(&buf[..len]))
+    }
+
+    fn write(exe: &Path) -> Result<()> {
+        let cmd = format!("\"{}\" {TRAY_ARG}", exe.display());
+        let wide: Vec<u16> = cmd.encode_utf16().chain(std::iter::once(0)).collect();
+        // SAFETY: `wide` is a live, NUL-terminated buffer of the size passed.
+        let st = unsafe {
+            RegSetKeyValueW(
+                HKEY_CURRENT_USER,
+                RUN_KEY,
+                VALUE,
+                REG_SZ.0,
+                Some(wide.as_ptr().cast()),
+                (wide.len() * 2) as u32,
+            )
+        };
+        if st.is_err() {
+            bail!("could not write the startup entry: {st:?}");
+        }
+        Ok(())
+    }
+
+    pub fn set(enabled: bool) -> Result<()> {
+        if enabled {
+            return write(&std::env::current_exe()?);
+        }
+        // SAFETY: both names are static NUL-terminated strings.
+        let st = unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, RUN_KEY, VALUE) };
+        if st.is_err() && st != ERROR_FILE_NOT_FOUND {
+            bail!("could not remove the startup entry: {st:?}");
+        }
+        Ok(())
+    }
+
+    pub fn is_enabled() -> bool {
+        read().is_some()
+    }
+
+    /// Entries written before `--tray` existed open the window at every login. Update them, but
+    /// only when they point at this executable.
+    pub fn upgrade_entry() {
+        let (Some(cur), Ok(exe)) = (read(), std::env::current_exe()) else {
+            return;
+        };
+        if cur.trim().trim_matches('"').eq_ignore_ascii_case(&exe.to_string_lossy()) {
+            let _ = write(&exe);
         }
     }
-    Ok(())
 }
 
 #[cfg(not(windows))]
-pub fn set_launch_at_startup(_enabled: bool) -> Result<()> {
-    Ok(())
-}
+mod startup {
+    use std::path::PathBuf;
 
-#[cfg(windows)]
-pub fn is_launch_at_startup() -> bool {
-    use windows::Win32::System::Registry::{
-        HKEY_CURRENT_USER, KEY_QUERY_VALUE, RegCloseKey, RegOpenKeyExW, RegQueryValueExW,
-    };
-    use windows_core::w;
+    use anyhow::{Context, Result};
 
-    unsafe {
-        let mut hkey = Default::default();
-        let subkey = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
-        if RegOpenKeyExW(HKEY_CURRENT_USER, subkey, Some(0), KEY_QUERY_VALUE, &mut hkey).is_err() {
-            return false;
-        }
-        let ok = RegQueryValueExW(hkey, w!("CLACKit"), None, None, None, None).is_ok();
-        let _ = RegCloseKey(hkey);
-        ok
+    use super::TRAY_ARG;
+
+    #[cfg(target_os = "macos")]
+    fn entry() -> Option<PathBuf> {
+        let home = PathBuf::from(std::env::var_os("HOME")?);
+        Some(home.join("Library/LaunchAgents/com.jokwa135.clackit.plist"))
     }
+
+    #[cfg(not(target_os = "macos"))]
+    fn entry() -> Option<PathBuf> {
+        let config = std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".config")))?;
+        Some(config.join("autostart/clackit.desktop"))
+    }
+
+    #[cfg(target_os = "macos")]
+    fn contents(exe: &str) -> String {
+        let exe = exe.replace('&', "&amp;").replace('<', "&lt;");
+        format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.jokwa135.clackit</string>
+  <key>ProgramArguments</key><array><string>{exe}</string><string>{TRAY_ARG}</string></array>
+  <key>RunAtLoad</key><true/>
+</dict>
+</plist>
+"#
+        )
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn contents(exe: &str) -> String {
+        format!("[Desktop Entry]\nType=Application\nName=CLACKit\nExec=\"{exe}\" {TRAY_ARG}\nTerminal=false\n")
+    }
+
+    pub fn set(enabled: bool) -> Result<()> {
+        let path = entry().context("no home directory")?;
+        if enabled {
+            if let Some(dir) = path.parent() {
+                std::fs::create_dir_all(dir)?;
+            }
+            let exe = std::env::current_exe()?;
+            std::fs::write(&path, contents(&exe.to_string_lossy()))?;
+        } else if path.exists() {
+            std::fs::remove_file(&path)?;
+        }
+        Ok(())
+    }
+
+    pub fn is_enabled() -> bool {
+        entry().is_some_and(|p| p.exists())
+    }
+
+    pub fn upgrade_entry() {}
 }
 
-#[cfg(not(windows))]
-pub fn is_launch_at_startup() -> bool {
-    false
-}
+pub use startup::{
+    is_enabled as is_launch_at_startup, set as set_launch_at_startup,
+    upgrade_entry as upgrade_startup_entry,
+};
 
 pub fn default_data_dir() -> PathBuf {
     #[cfg(windows)]
@@ -313,19 +408,38 @@ fn rustyfiles_config_dir() -> Option<PathBuf> {
 impl Settings {
     pub fn load(data_dir: &Path) -> Self {
         let path = data_dir.join("settings.json");
-        let mut s: Self = std::fs::read(&path)
+        let mut s = std::fs::read(&path)
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
+            .map(Self::from_json_lenient)
             .unwrap_or_default();
         s.volume = s.volume.clamp(0.0, 1.0);
         s.apply_rustyfiles_theme_sync();
         s
     }
 
+    /// Applies saved fields one at a time, so one unreadable value falls back to its default
+    /// instead of resetting everything.
+    fn from_json_lenient(saved: serde_json::Map<String, serde_json::Value>) -> Self {
+        let mut good = serde_json::Map::new();
+        for (key, value) in saved {
+            let field = serde_json::Map::from_iter([(key.clone(), value.clone())]);
+            match serde_json::from_value::<Self>(field.into()) {
+                Ok(_) => {
+                    good.insert(key, value);
+                }
+                Err(e) => log::warn!("ignoring saved setting {key}: {e}"),
+            }
+        }
+        serde_json::from_value(good.into()).unwrap_or_default()
+    }
+
+    /// Writes to a temporary file first, so a crash cannot leave a half-written settings file.
     pub fn save(&self, data_dir: &Path) -> Result<()> {
         std::fs::create_dir_all(data_dir)?;
-        let bytes = serde_json::to_vec_pretty(self)?;
-        std::fs::write(data_dir.join("settings.json"), bytes)?;
+        let tmp = data_dir.join("settings.json.tmp");
+        std::fs::write(&tmp, serde_json::to_vec_pretty(self)?)?;
+        std::fs::rename(&tmp, data_dir.join("settings.json"))?;
         Ok(())
     }
 
@@ -337,7 +451,6 @@ impl Settings {
             return;
         };
         let mut theme_folder = String::new();
-        let mut accent_override: Option<u32> = None;
 
         for line in text.lines() {
             let line = line.trim();
@@ -357,12 +470,6 @@ impl Settings {
                     }
                 }
                 "theme" if !v.is_empty() => theme_folder = v.to_string(),
-                "font_family" | "ui_font" if !v.is_empty() => {
-                    self.synced_font = Some(v.to_string());
-                }
-                "accent_color" if !v.is_empty() => {
-                    accent_override = parse_rgba_hex(v);
-                }
                 _ => {}
             }
         }
@@ -370,15 +477,8 @@ impl Settings {
         if !theme_folder.is_empty() {
             let tpath = rf_dir.join("themes").join(&theme_folder).join("theme.toml");
             if let Ok(ttext) = std::fs::read_to_string(tpath) {
-                let mut st = parse_theme_toml(&ttext, self.dark_mode);
-                if accent_override.is_some() {
-                    st.accent = accent_override;
-                }
-                self.synced_theme = Some(st);
+                self.synced_theme = Some(parse_theme_toml(&ttext, self.dark_mode));
             }
-        } else if let Some(ac) = accent_override {
-            let st = self.synced_theme.get_or_insert_with(SyncedTheme::default);
-            st.accent = Some(ac);
         }
     }
 }
@@ -418,17 +518,27 @@ fn parse_theme_toml(text: &str, dark: bool) -> SyncedTheme {
         match k.trim() {
             "window_bg" => out.window_bg = Some(c),
             "sidebar_bg" => out.sidebar_bg = Some(c),
-            "tile_bg" => out.tile_bg = Some(c),
-            "tile_hover" => out.tile_hover = Some(c),
             "border" => out.border = Some(c),
             "divider" => out.divider = Some(c),
             "text" => out.text = Some(c),
             "text_secondary" => out.text_secondary = Some(c),
             "text_tertiary" => out.text_tertiary = Some(c),
-            "accent" => out.accent = Some(c),
-            "accent_text" => out.accent_text = Some(c),
             _ => {}
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_bad_value_keeps_the_other_settings() {
+        let saved = serde_json::json!({"volume": 0.2, "pack_id": "holy-panda", "layout": "Ninety"});
+        let s = Settings::from_json_lenient(saved.as_object().unwrap().clone());
+        assert_eq!(s.volume, 0.2);
+        assert_eq!(s.pack_id, "holy-panda");
+        assert_eq!(s.layout, KeyboardLayout::default());
+    }
 }
