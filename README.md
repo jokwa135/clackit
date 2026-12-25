@@ -5,7 +5,7 @@
 <h1 align="center">CLACKit</h1>
 
 <p align="center">
-  <strong>Standalone mechanical keyboard acoustic synthesizer for Windows, macOS, and Linux</strong>
+  <strong>Make any keyboard sound like a premium mechanical keyboard</strong>
 </p>
 
 <p align="center">
@@ -19,8 +19,20 @@
 </p>
 
 <p align="center">
+  Love the <em>thock</em> of a great mechanical keyboard, but stuck typing on a laptop, a quiet office board, or a mushy membrane keyboard? CLACKit adds that satisfying sound to <strong>whatever keyboard you already have</strong> — no new hardware needed. Free and open-source for Windows, macOS, and Linux.
+</p>
+
+<p align="center">
+  <a href="https://github.com/jokwa135/clackit/releases/latest"><strong>⬇ Download CLACKit — free</strong></a>
+  &nbsp;·&nbsp;
+  <a href="#download--install">Install options (Homebrew / Scoop / direct)</a>
+</p>
+
+<p align="center">
   <img src="docs/media/clackit-screenshot.png" alt="CLACKit desktop app" width="460" />
 </p>
+
+**Who it's for:** writers, coders, streamers, and anyone who types all day and wants it to *sound* good — on a laptop at a café, a quiet board at work, or in a recording where a real mechanical keyboard would be too loud (or too expensive) to use. Pick from 22 switch sounds, from deep thock to crisp click, and toggle it on or off anytime with `Alt+Shift+K`.
 
 **CLACKit** is a lightweight, standalone mechanical keyboard acoustic synthesizer for **Windows**, **macOS**, and **Linux**, built in Rust with 22 embedded remastered switch packs, mouse switch audio, custom sound import, low-latency polyphonic audio mixing, and a native hardware-inspired UI with an optional HyperGlass look.
 
@@ -31,6 +43,9 @@
 - **Low-Latency 32-Voice Audio Engine (`hc-audio`)**: Native WASAPI shared-mode mixer on Windows and CoreAudio/ALSA (`cpal`) on macOS & Linux, with equal-power QWERTY spatial panning, board acoustic mods (`Stock`, `Foam`, `Tape`, `Hollow`), stabilizer matching, per-strike pitch jitter, key-up release balance, global pitch tuning, and soft-clipping gain.
 - **Tactile Hardware UI**: Native Direct3D 11 + Direct2D + DirectComposition on Windows, with an optional HyperGlass see-through window, and anti-aliased native windowing on macOS & Linux, featuring `60%`/`65%`/`75%`/`TKL`/`Full` layouts, 4 animated rotary knobs (`Volume`, `Stereo`, `Key-Up`, `Pitch`), switch-matched 3D backlit keycap icon, electric power-on current animation, and live dual-layer oscilloscope.
 - **System-Wide Key Listening**: Low-level global keyboard hook (`WH_KEYBOARD_LL` on Windows, `CGEventTap` on macOS, XInput2 or `/dev/input` on Linux) with OS auto-repeat filtering, fullscreen auto-pause, and `Alt+Shift+K` (`Option+Shift+K` on macOS) quick toggle.
+
+- **Everyday Comforts**: Optional live WPM readout, dark mode, minimize-to-tray, launch-at-startup (starts hidden in the tray), and settings that persist between sessions.
+- **Plays Well With Your Setup**: Optional ISLEit Dynamic Island integration (live switch/volume card and toasts) and a local authenticated JSON-RPC control server for companion apps. 100% local — no keystrokes, telemetry, or personal data ever leave your machine.
 
 ## Download & Install
 
