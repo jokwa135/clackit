@@ -47,6 +47,7 @@
 - **Tactile Hardware UI**: Native Direct3D 11 + Direct2D + DirectComposition on Windows (with optional HyperGlass see-through mode) and crisp anti-aliased rendering on macOS & Linux, featuring embedded **GoldmanUI** typography, `60%`/`65%`/`75%`/`TKL`/`Full` layouts, 4 rotary knobs (`Volume`, `Stereo`, `Key-Up`, `Pitch`), switch-matched 3D backlit keycap icon, and a live stereo oscilloscope.
 - **Mouse Switch Audio & Custom Pack Synthesizer**: Optional real mechanical mouse clicks (`MX Master`, `Rival 3`, `ASUS`) plus one-click `.wav`/`.mp3`/`.flac`/`.ogg` import that derives a full multi-zone keyboard pack (rows, stabilizers, and key-ups) from a single sample, alongside Mechvibes folder support.
 - **System-Wide Key Listening**: Global low-level input hooks (`WH_KEYBOARD_LL` on Windows, `CGEventTap` on macOS, XInput2 or `/dev/input` on Linux) with OS auto-repeat filtering, fullscreen auto-pause, and `Alt+Shift+K` (`Opt+Shift+K` on macOS) quick mute toggle.
+- **Everyday Comforts**: Optional live WPM readout, minimize-to-tray, launch-at-startup, and local authenticated JSON-RPC control. 100% offline with zero keystrokes or telemetry leaving your machine.
 
 ## ISLEit Integration
 
@@ -56,9 +57,6 @@ When [ISLEit](https://github.com/jokwa135/isleit) is running on Windows, CLACKit
 - **Live Typing & Switch Card**: Pushes live switch pack, board mod, mute state, and active typing WPM updates via `isleit.pushWidget` on a throttled background worker.
 - **Dynamic Island Toasts**: Fires crisp toast notifications (`isleit.toast`) when switching packs or toggling mute, and cleans up its card on exit (`isleit.removeWidget`).
 - **Zero Overhead When Absent**: All RPC calls run off the UI thread with strict 250ms timeouts and stay completely silent when ISLEit is not installed.
-
-- **Everyday Comforts**: Optional live WPM readout, dark mode, minimize-to-tray, launch-at-startup (starts hidden in the tray), and settings that persist between sessions.
-- **Plays Well With Your Setup**: Optional ISLEit Dynamic Island integration (live switch/volume card and toasts) and a local authenticated JSON-RPC control server for companion apps. 100% local — no keystrokes, telemetry, or personal data ever leave your machine.
 
 ## Download & Install
 

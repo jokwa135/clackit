@@ -7,6 +7,6 @@ Scope: user
 Installers:
   - Architecture: x64
     InstallerUrl: https://github.com/jokwa135/clackit/releases/download/v1.1.3/CLACKit-1.1.3-windows-x64-setup.exe
-    InstallerSha256: 836595EBCFAAA76FBE13E7E179B843411D9BE605FEE3B0819A8EF39863927251
+    InstallerSha256: 28829BDC97E1E910D706956619AC874BF0A025F642DFC7D6D013CD605D2D14E3
 ManifestType: installer
 ManifestVersion: 1.6.0
