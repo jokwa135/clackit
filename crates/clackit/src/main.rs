@@ -81,8 +81,8 @@ use windows_core::{PCWSTR, PWSTR, w};
 
 use crate::motion::MotionState;
 use crate::ui::{
-    ClackUi, DROPDOWN_ROW_H, FilterTab, HitTarget, MAX_WIN_H, MAX_WIN_W, ResizeEdge, SliderId,
-    WIN_RADIUS,
+    ClackUi, DROPDOWN_ROW_H, FilterTab, HitTarget, MAX_WIN_H, MAX_WIN_W, ResizeEdge, SettingsTab,
+    SliderId, WIN_RADIUS,
 };
 
 /// Frame times while something moves, while only the idle shimmer runs, and while hidden.
@@ -160,6 +160,8 @@ struct AppState {
     dragging_knob: Option<(SliderId, f32, f32, f32)>,
     pressed_key: Option<(&'static str, f32, f32)>,
     save_due: Option<Instant>,
+    last_isleit_wpm: Option<u32>,
+    last_isleit_wpm_push: Instant,
     quit: bool,
     visible: bool,
 }
@@ -276,13 +278,19 @@ impl AppState {
         self.sync_tray_snap();
     }
 
-    fn push_isleit(&self, toast: Option<String>) {
+    fn push_isleit(&self, toast: Option<String>, urgent: bool) {
         let s = self.settings.read();
         let meta = self.ui.find_pack(&s.pack_id);
-        let name = meta.map_or_else(|| "Custom".to_string(), |m| m.name.clone());
-        let cat = meta.map(|m| m.category.label()).unwrap_or("Custom");
-        let rgba = meta.map(|m| m.stem_rgba).unwrap_or(0x38BDF8FF);
-        hc_audio::isleit::push_state(name, cat, s.enabled, s.volume, rgba, toast);
+        let state = hc_audio::isleit::IsleState {
+            pack_name: meta.map_or_else(|| "Custom".to_string(), |m| m.name.clone()),
+            category: meta.map(|m| m.category.label()).unwrap_or("Custom"),
+            board_mod: s.board_mod.label(),
+            enabled: s.enabled,
+            volume: s.volume,
+            wpm: self.motion.active_wpm(),
+            stem_rgba: meta.map(|m| m.stem_rgba).unwrap_or(0xF2D08FFF),
+        };
+        hc_audio::isleit::push_state(state, toast, urgent);
     }
 
     fn toggle_enabled(&mut self) {
@@ -302,7 +310,7 @@ impl AppState {
                 .unwrap_or_else(|| "CLACKit".into())
         };
         let msg = if next { format!("{name} · ON") } else { "Muted".to_string() };
-        self.push_isleit(Some(msg));
+        self.push_isleit(Some(msg), true);
     }
 
     fn set_enabled(&mut self, enabled: bool) {
@@ -310,7 +318,7 @@ impl AppState {
         self.engine.set_enabled(enabled);
         self.motion.set_power(enabled);
         self.save_settings();
-        self.push_isleit(None);
+        self.push_isleit(None, true);
     }
 
     fn select_pack(&mut self, id: &str, audition: bool) {
@@ -326,7 +334,7 @@ impl AppState {
         self.save_settings();
         if let Some(meta) = self.ui.find_pack(id).cloned() {
             self.motion.set_stem_target(Color::from_rgba_u32(meta.stem_rgba));
-            self.push_isleit(Some(meta.name));
+            self.push_isleit(Some(meta.name), true);
         }
         if audition {
             self.audition_space();
@@ -383,6 +391,7 @@ impl AppState {
         self.engine.set_board_mod(m);
         self.sync_settings_pills(false);
         self.save_settings();
+        self.push_isleit(None, true);
         self.motion.on_key("KeyJ", true, self.ui.key_plate_pos("KeyJ"));
         self.engine.trigger_internal("KeyJ", true);
         let tx = self.events_tx.clone();
@@ -649,6 +658,10 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                         app.ui.settings_open = false;
                         app.motion.settings_open.set(0.0);
                     }
+                    HitTarget::SettingsTab(tab) => {
+                        app.ui.settings_tab = tab;
+                        app.sync_settings_pills(false);
+                    }
                     HitTarget::SettingsLayout(lay) => app.set_layout(lay),
                     HitTarget::SettingsBoardMod(bm) => app.set_board_mod(bm),
                     HitTarget::SettingsStabilizer => app.cycle_stabilizer_pack(1),
@@ -763,7 +776,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                     HitTarget::Slider(id) => {
                         app.set_knob_frac(id, id.default_frac());
                         if id == SliderId::Volume {
-                            app.push_isleit(None);
+                            app.push_isleit(None, true);
                         }
                     }
                     HitTarget::SettingsStabilizer => {
@@ -862,7 +875,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                     app.save_settings();
                 }
                 if matches!(dragged_knob, Some((SliderId::Volume, _, _, _))) {
-                    app.push_isleit(None);
+                    app.push_isleit(None, true);
                 }
                 if let Some((code, nx, ny)) = app.pressed_key.take() {
                     app.motion.on_key(code, false, Some((nx, ny)));
@@ -888,7 +901,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                             let cur = app.knob_frac(id);
                             app.set_knob_frac(id, cur + delta * 0.05);
                             if id == SliderId::Volume {
-                                app.push_isleit(None);
+                                app.push_isleit(None, true);
                             }
                         }
                         _ => {}
@@ -1246,10 +1259,14 @@ pub fn run() {
         init_w,
         init_h,
     );
-    let open_settings = args.iter().any(|a| a == "--settings");
+    let open_about = args.iter().any(|a| a == "--about");
+    let open_settings = open_about || args.iter().any(|a| a == "--settings");
     let mut ui = ClackUi::new(initial.layout, init_w, init_h, packs);
     if open_settings {
         ui.settings_open = true;
+        if open_about {
+            ui.settings_tab = SettingsTab::About;
+        }
         motion.settings_open.snap(1.0);
     }
     let (tx0, _, tw0, _) = ui.tab_rect_in(0);
@@ -1274,14 +1291,17 @@ pub fn run() {
             dragging_knob: None,
             pressed_key: None,
             save_due: None,
+            last_isleit_wpm: None,
+            last_isleit_wpm_push: Instant::now(),
             quit: false,
             visible: !start_hidden,
         });
     });
 
+    hc_audio::isleit::register();
     with_app(|app| {
         app.sync_settings_pills(true);
-        app.push_isleit(None);
+        app.push_isleit(None, true);
     });
 
     let mut look = LookParams::default();
@@ -1400,6 +1420,16 @@ pub fn run() {
             app.motion.follow_ui(&app.ui, &app.settings.read(), dragging);
             app.engine.copy_wave(&mut wave_l, &mut wave_r);
             app.motion.tick(dt, &wave_l, &wave_r);
+
+            let cur_wpm = app.motion.active_wpm();
+            if cur_wpm != app.last_isleit_wpm
+                && (cur_wpm.is_none()
+                    || app.last_isleit_wpm_push.elapsed() >= Duration::from_millis(1200))
+            {
+                app.last_isleit_wpm = cur_wpm;
+                app.last_isleit_wpm_push = now;
+                app.push_isleit(None, cur_wpm.is_none());
+            }
 
             // Smooth window size morph when switching keyboard layouts
             if app.resizing_window.is_none()

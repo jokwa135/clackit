@@ -113,6 +113,23 @@ pub struct KeySpec {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SettingsTab {
+    Settings,
+    About,
+}
+
+impl SettingsTab {
+    pub const ALL: &'static [Self] = &[Self::Settings, Self::About];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Settings => "Settings",
+            Self::About => "About",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ResizeEdge {
     Left,
     Right,
@@ -140,6 +157,7 @@ pub enum HitTarget {
     DropdownTab(usize),
     DropdownPack(String),
     DropdownBackdrop,
+    SettingsTab(SettingsTab),
     SettingsLayout(KeyboardLayout),
     SettingsBoardMod(BoardMod),
     SettingsStabilizer,
@@ -163,6 +181,7 @@ pub struct ClackUi {
     pub filter: FilterTab,
     pub dropdown_open: bool,
     pub settings_open: bool,
+    pub settings_tab: SettingsTab,
     pub fullscreen_paused: bool,
     pub dropdown_scroll: f32,
     pub dropdown_focus: Option<usize>,
@@ -183,6 +202,7 @@ impl ClackUi {
             filter: FilterTab::All,
             dropdown_open: false,
             settings_open: false,
+            settings_tab: SettingsTab::Settings,
             fullscreen_paused: false,
             dropdown_scroll: 0.0,
             dropdown_focus: None,
@@ -290,9 +310,19 @@ impl ClackUi {
 
     pub fn settings_rect(&self) -> UiRect {
         let sw = (self.win_w - 32.0).min(410.0);
-        let sh = 294.0;
+        let sh = 310.0;
         let sx = ((self.win_w - sw) * 0.5).max(16.0);
-        (sx, 46.0, sw, sh)
+        (sx, 42.0, sw, sh)
+    }
+
+    /// Segmented `Settings | About` pill in the overlay header.
+    pub fn settings_tab_rect(&self, idx: usize) -> UiRect {
+        let (sx, sy, sw, _) = self.settings_rect();
+        let tab_w = 60.0;
+        let gap = 3.0;
+        let total = tab_w * 2.0 + gap;
+        let x0 = sx + sw - 14.0 - total;
+        (x0 + idx as f32 * (tab_w + gap), sy + 8.0, tab_w, 22.0)
     }
 
     /// The part of a settings row right of its label, split into `count` equal buttons.
@@ -303,36 +333,39 @@ impl ClackUi {
     }
 
     pub fn layout_seg_rect(&self, idx: usize) -> UiRect {
-        self.settings_row_rect(14.0, 26.0, KeyboardLayout::ALL.len(), 4.0, idx)
+        self.settings_row_rect(50.0, 26.0, KeyboardLayout::ALL.len(), 4.0, idx)
     }
 
     pub fn mod_seg_rect(&self, idx: usize) -> UiRect {
-        self.settings_row_rect(52.0, 26.0, BoardMod::ALL.len(), 4.0, idx)
+        self.settings_row_rect(88.0, 26.0, BoardMod::ALL.len(), 4.0, idx)
     }
 
     fn stabilizer_rect(&self) -> UiRect {
-        self.settings_row_rect(90.0, 26.0, 1, 0.0, 0)
+        self.settings_row_rect(126.0, 26.0, 1, 0.0, 0)
     }
 
     pub fn mouse_seg_rect(&self, idx: usize) -> UiRect {
-        self.settings_row_rect(128.0, 26.0, MouseClickMode::ALL.len(), 4.0, idx)
+        self.settings_row_rect(164.0, 26.0, MouseClickMode::ALL.len(), 4.0, idx)
     }
 
     /// 0 = import a sound, 1 = open the packs folder.
     fn custom_btn_rect(&self, idx: usize) -> UiRect {
-        self.settings_row_rect(166.0, 26.0, 2, 6.0, idx)
+        self.settings_row_rect(202.0, 26.0, 2, 6.0, idx)
     }
 
     /// 0 = startup, 1 = fullscreen pause, 2 = WPM, 3 = glass (where there is one).
     fn toggle_rect(&self, idx: usize) -> UiRect {
         let (sx, sy, sw, _) = self.settings_rect();
         let w = (sw - 28.0) / if HAS_GLASS { 4.0 } else { 3.0 };
-        (sx + 14.0 + idx as f32 * w, sy + 208.0, w, 26.0)
+        (sx + 14.0 + idx as f32 * w, sy + 258.0, w, 26.0)
     }
 
-    /// 0 = GitHub, 1 = Buy Me a Coffee.
+    /// 0 = Star on GitHub, 1 = Buy Me a Coffee (full-width side-by-side pills on About tab).
     fn about_btn_rect(&self, idx: usize) -> UiRect {
-        self.settings_row_rect(252.0, 28.0, 2, 6.0, idx)
+        let (sx, sy, sw, _) = self.settings_rect();
+        let gap = 10.0;
+        let bw = (sw - 28.0 - gap) * 0.5;
+        (sx + 14.0 + idx as f32 * (bw + gap), sy + 260.0, bw, 36.0)
     }
 
     /// Center `(cx, cy)` and hit radius of each of the 4 rotary knobs in the console row.
@@ -493,6 +526,18 @@ impl ClackUi {
 
     fn hit_settings(&self, x: f32, y: f32) -> HitTarget {
         let hit = |r: UiRect| in_rect(x, y, r);
+        if let Some(i) = (0..SettingsTab::ALL.len()).find(|&i| hit(self.settings_tab_rect(i))) {
+            return HitTarget::SettingsTab(SettingsTab::ALL[i]);
+        }
+        if self.settings_tab == SettingsTab::About {
+            return [
+                (self.about_btn_rect(0), HitTarget::SettingsStarGithub),
+                (self.about_btn_rect(1), HitTarget::SettingsBuyCoffee),
+            ]
+            .into_iter()
+            .find_map(|(r, target)| hit(r).then_some(target))
+            .unwrap_or(HitTarget::None);
+        }
         if let Some(i) = (0..KeyboardLayout::ALL.len()).find(|&i| hit(self.layout_seg_rect(i))) {
             return HitTarget::SettingsLayout(KeyboardLayout::ALL[i]);
         }
@@ -514,8 +559,6 @@ impl ClackUi {
             (self.toggle_rect(0), HitTarget::SettingsStartup),
             (self.toggle_rect(1), HitTarget::SettingsAutoPause),
             (self.toggle_rect(2), HitTarget::SettingsShowWpm),
-            (self.about_btn_rect(0), HitTarget::SettingsStarGithub),
-            (self.about_btn_rect(1), HitTarget::SettingsBuyCoffee),
         ]
         .into_iter()
         .find_map(|(r, target)| hit(r).then_some(target))
@@ -973,7 +1016,7 @@ impl ClackUi {
                     TextAlign::Center,
                 );
             }
-            c.draw_line(dx, dy + 33.0, dx + dw, dy + 33.0, 1.0, p.hairline.with_alpha(dd_alpha));
+            c.draw_line(dx, dy + 33.0, dx + dw, dy + 33.0, 1.0, scale_alpha(p.hairline, dd_alpha));
 
             let list_y = dy + 35.0;
             let list_h = (dh - 39.0).max(0.0);
@@ -1053,7 +1096,7 @@ impl ClackUi {
             }
             c.pop_clip();
             c.pop_clip();
-            c.stroke_round_rect(dx, dy, dw, dh, 10.0, 1.0, p.border.with_alpha(dd_alpha));
+            c.stroke_round_rect(dx, dy, dw, dh, 10.0, 1.0, scale_alpha(p.border, dd_alpha));
         }
 
         // 7. Animated Settings Overlay
@@ -1076,7 +1119,7 @@ impl ClackUi {
         p: &Palette,
     ) {
         let st_a = st.clamp(0.0, 1.0);
-        c.fill_rect(0.0, 38.0, self.win_w, self.win_h - 38.0, Color::rgba(0.0, 0.0, 0.0, 0.52 * st_a));
+        c.fill_rect(0.0, 38.0, self.win_w, self.win_h - 38.0, Color::rgba(0.0, 0.0, 0.0, 0.62 * st_a));
 
         let (sx, sy0, sw, sh_full) = self.settings_rect();
         let sy = sy0 - (1.0 - st) * 10.0;
@@ -1088,184 +1131,343 @@ impl ClackUi {
         let pop_s = 0.96 + 0.04 * st;
         c.set_scale_around(sx + sw * 0.5, sy0, pop_s, pop_s);
         c.push_clip_round_rect(sx, sy, sw, sh, 10.0);
-        c.fill_round_rect(sx, sy, sw, sh, 10.0, p.dropdown_bg.with_alpha(0.97 * st_a));
+        c.fill_round_rect(sx, sy, sw, sh, 10.0, p.dropdown_bg.with_alpha(0.99 * st_a));
 
         let lbl_x = sx + 14.0;
         let ctrl_x = sx + 96.0;
         let ctrl_w = sw - 110.0;
-        let row_a = |idx: usize| -> f32 { ((st_a - idx as f32 * 0.055) / 0.65).clamp(0.0, 1.0) };
+        let row_a = |idx: usize| -> f32 { ((st_a - idx as f32 * 0.045) / 0.65).clamp(0.0, 1.0) };
 
-        let draw_row_lbl = |c: &mut Canvas<'_>, y: f32, text: &str, ra: f32| {
-            c.draw_text(text, lbl_x, y, 78.0, 26.0, 10.5, FontWeight::Medium, p.ink_secondary.with_alpha(ra), TextAlign::Left);
-        };
-
-        let r0 = sy + 14.0;
-        let a0 = row_a(0);
-        draw_row_lbl(c, r0, "Layout", a0);
-        c.fill_round_rect(ctrl_x, r0, ctrl_w, 26.0, 6.0, Color::rgba(1.0, 1.0, 1.0, 0.03 * a0));
-        c.fill_round_rect(
-            motion.layout_pill_x.value,
-            r0,
-            motion.layout_pill_w.value,
+        // Overlay header: bold GoldmanUI section heading + gliding Settings/About switcher
+        c.draw_text(
+            self.settings_tab.label(),
+            lbl_x,
+            sy + 6.0,
+            140.0,
             26.0,
+            15.5,
+            FontWeight::Bold,
+            p.ink.with_alpha(st_a),
+            TextAlign::Left,
+        );
+        let tab0 = self.settings_tab_rect(0);
+        let tab1 = self.settings_tab_rect(1);
+        let tabs_x = tab0.0 - 2.0;
+        let tabs_w = (tab1.0 + tab1.2) - tab0.0 + 4.0;
+        let tab_y = sy + 8.0;
+        c.fill_round_rect(tabs_x, tab_y - 2.0, tabs_w, 26.0, 8.0, Color::rgba(1.0, 1.0, 1.0, 0.04 * st_a));
+        c.fill_round_rect(
+            motion.settings_tab_pill_x.value,
+            tab_y,
+            motion.settings_tab_pill_w.value,
+            22.0,
             6.0,
-            lerp_color(Color::rgba(1.0, 1.0, 1.0, 0.16), accent.with_alpha(0.28), pwr).with_alpha(0.28 * a0),
+            lerp_color(Color::rgba(1.0, 1.0, 1.0, 0.16), accent.with_alpha(0.28), pwr).with_alpha(0.28 * st_a),
         );
         c.stroke_round_rect(
-            motion.layout_pill_x.value,
-            r0,
-            motion.layout_pill_w.value,
-            26.0,
+            motion.settings_tab_pill_x.value,
+            tab_y,
+            motion.settings_tab_pill_w.value,
+            22.0,
             6.0,
             1.0,
-            lerp_color(Color::rgba(1.0, 1.0, 1.0, 0.30), accent.with_alpha(0.75), pwr).with_alpha(0.75 * a0),
+            lerp_color(Color::rgba(1.0, 1.0, 1.0, 0.30), accent.with_alpha(0.75), pwr).with_alpha(0.75 * st_a),
         );
-        for (i, &lay) in KeyboardLayout::ALL.iter().enumerate() {
-            let (bx, _, bw, _) = self.layout_seg_rect(i);
-            let sel = settings.layout == lay;
-            let hov = in_rect(self.hover_x, self.hover_y, (bx, r0, bw, 26.0));
-            draw_seg_text(c, bx, r0, bw, 26.0, lay.label(), sel, hov, a0, p);
+        for (i, &tab) in SettingsTab::ALL.iter().enumerate() {
+            let (tx, _, tw, _) = self.settings_tab_rect(i);
+            let sel = self.settings_tab == tab;
+            let hov = in_rect(self.hover_x, self.hover_y, (tx, tab_y, tw, 22.0));
+            draw_seg_text(c, tx, tab_y, tw, 22.0, tab.label(), sel, hov, st_a, p);
         }
+        c.draw_line(sx + 14.0, sy + 38.0, sx + sw - 14.0, sy + 38.0, 1.0, scale_alpha(p.hairline, st_a));
 
-        let r1 = sy + 52.0;
-        let a1 = row_a(1);
-        draw_row_lbl(c, r1, "Board Mod", a1);
-        c.fill_round_rect(ctrl_x, r1, ctrl_w, 26.0, 6.0, Color::rgba(1.0, 1.0, 1.0, 0.03 * a1));
-        c.fill_round_rect(
-            motion.mod_pill_x.value,
-            r1,
-            motion.mod_pill_w.value,
-            26.0,
-            6.0,
-            lerp_color(Color::rgba(1.0, 1.0, 1.0, 0.16), accent.with_alpha(0.28), pwr).with_alpha(0.28 * a1),
-        );
-        c.stroke_round_rect(
-            motion.mod_pill_x.value,
-            r1,
-            motion.mod_pill_w.value,
-            26.0,
-            6.0,
-            1.0,
-            lerp_color(Color::rgba(1.0, 1.0, 1.0, 0.30), accent.with_alpha(0.75), pwr).with_alpha(0.75 * a1),
-        );
-        for (i, &bm) in BoardMod::ALL.iter().enumerate() {
-            let (bx, _, bw, _) = self.mod_seg_rect(i);
-            let sel = settings.board_mod == bm;
-            let hov = in_rect(self.hover_x, self.hover_y, (bx, r1, bw, 26.0));
-            draw_seg_text(c, bx, r1, bw, 26.0, bm.label(), sel, hov, a1, p);
-        }
+        if self.settings_tab == SettingsTab::About {
+            self.draw_about_tab(c, motion, accent, pwr, sx, sy, sw, st_a, p);
+        } else {
+            let draw_row_lbl = |c: &mut Canvas<'_>, y: f32, text: &str, ra: f32| {
+                c.draw_text(text, lbl_x, y, 78.0, 26.0, 10.5, FontWeight::Medium, p.ink_secondary.with_alpha(ra), TextAlign::Left);
+            };
 
-        let r2 = sy + 90.0;
-        let a2 = row_a(2);
-        draw_row_lbl(c, r2, "Stabilizers", a2);
-        let stab_name = settings
-            .stabilizer_pack
-            .as_deref()
-            .and_then(|id| self.find_pack(id))
-            .map(|pk| pk.name.as_str())
-            .unwrap_or("Match");
-        let stab_sel = settings.stabilizer_pack.is_some();
-        let stab_hov = in_rect(self.hover_x, self.hover_y, (ctrl_x, r2, ctrl_w, 26.0));
-        draw_seg_btn(c, ctrl_x, r2, ctrl_w, 26.0, stab_name, stab_sel, stab_hov, accent, pwr, a2, p);
-
-        let r3 = sy + 128.0;
-        let a3 = row_a(3);
-        draw_row_lbl(c, r3, "Mouse", a3);
-        c.fill_round_rect(ctrl_x, r3, ctrl_w, 26.0, 6.0, Color::rgba(1.0, 1.0, 1.0, 0.03 * a3));
-        c.fill_round_rect(
-            motion.mouse_pill_x.value,
-            r3,
-            motion.mouse_pill_w.value,
-            26.0,
-            6.0,
-            lerp_color(Color::rgba(1.0, 1.0, 1.0, 0.16), accent.with_alpha(0.28), pwr).with_alpha(0.28 * a3),
-        );
-        c.stroke_round_rect(
-            motion.mouse_pill_x.value,
-            r3,
-            motion.mouse_pill_w.value,
-            26.0,
-            6.0,
-            1.0,
-            lerp_color(Color::rgba(1.0, 1.0, 1.0, 0.30), accent.with_alpha(0.75), pwr).with_alpha(0.75 * a3),
-        );
-        for (i, &mc) in MouseClickMode::ALL.iter().enumerate() {
-            let (bx, _, bw, _) = self.mouse_seg_rect(i);
-            let sel = settings.mouse_clicks == mc;
-            let hov = in_rect(self.hover_x, self.hover_y, (bx, r3, bw, 26.0));
-            draw_seg_text(c, bx, r3, bw, 26.0, mc.label(), sel, hov, a3, p);
-        }
-
-        let r4 = sy + 166.0;
-        let a4 = row_a(4);
-        draw_row_lbl(c, r4, "Custom", a4);
-        let (import_x, _, half, _) = self.custom_btn_rect(0);
-        let folder_x = self.custom_btn_rect(1).0;
-        let imp_hov = in_rect(self.hover_x, self.hover_y, (import_x, r4, half, 26.0));
-        let dir_hov = in_rect(self.hover_x, self.hover_y, (folder_x, r4, half, 26.0));
-        draw_seg_btn(c, import_x, r4, half, 26.0, "+ Sound", false, imp_hov, accent, pwr, a4, p);
-        draw_seg_btn(c, folder_x, r4, half, 26.0, "Packs Folder", false, dir_hov, accent, pwr, a4, p);
-
-        c.draw_line(sx + 14.0, sy + 200.0, sx + sw - 14.0, sy + 200.0, 1.0, p.hairline.with_alpha(st_a));
-
-        let r5 = sy + 208.0;
-        let a5 = row_a(5);
-        let toggles = [
-            (settings.launch_at_startup, motion.cb_anim[1].value, "Startup"),
-            (settings.auto_pause_fullscreen, motion.cb_anim[2].value, "Fullscreen"),
-            (settings.show_wpm, motion.cb_anim[3].value, "WPM"),
-            (settings.glass, motion.cb_anim[4].value, "Glass"),
-        ];
-        for (i, &(val, anim_t, label)) in toggles.iter().take(if HAS_GLASS { 4 } else { 3 }).enumerate() {
-            let (tx, _, col_w, _) = self.toggle_rect(i);
-            let hov = in_rect(self.hover_x, self.hover_y, (tx, r5, col_w, 26.0));
-            draw_checkbox_anim(c, tx, r5 + 6.0, anim_t, hov, accent, pwr * a5, 0.0, p);
-            c.draw_text(
-                label,
-                tx + 20.0,
-                r5,
-                col_w - 22.0,
+            let r0 = sy + 50.0;
+            let a0 = row_a(0);
+            draw_row_lbl(c, r0, "Layout", a0);
+            c.fill_round_rect(ctrl_x, r0, ctrl_w, 26.0, 6.0, Color::rgba(1.0, 1.0, 1.0, 0.03 * a0));
+            c.fill_round_rect(
+                motion.layout_pill_x.value,
+                r0,
+                motion.layout_pill_w.value,
                 26.0,
-                10.5,
-                FontWeight::Medium,
-                if val || hov { p.ink.with_alpha(a5) } else { p.ink_secondary.with_alpha(a5) },
-                TextAlign::Left,
+                6.0,
+                lerp_color(Color::rgba(1.0, 1.0, 1.0, 0.16), accent.with_alpha(0.28), pwr).with_alpha(0.28 * a0),
             );
+            c.stroke_round_rect(
+                motion.layout_pill_x.value,
+                r0,
+                motion.layout_pill_w.value,
+                26.0,
+                6.0,
+                1.0,
+                lerp_color(Color::rgba(1.0, 1.0, 1.0, 0.30), accent.with_alpha(0.75), pwr).with_alpha(0.75 * a0),
+            );
+            for (i, &lay) in KeyboardLayout::ALL.iter().enumerate() {
+                let (bx, _, bw, _) = self.layout_seg_rect(i);
+                let sel = settings.layout == lay;
+                let hov = in_rect(self.hover_x, self.hover_y, (bx, r0, bw, 26.0));
+                draw_seg_text(c, bx, r0, bw, 26.0, lay.label(), sel, hov, a0, p);
+            }
+
+            let r1 = sy + 88.0;
+            let a1 = row_a(1);
+            draw_row_lbl(c, r1, "Board Mod", a1);
+            c.fill_round_rect(ctrl_x, r1, ctrl_w, 26.0, 6.0, Color::rgba(1.0, 1.0, 1.0, 0.03 * a1));
+            c.fill_round_rect(
+                motion.mod_pill_x.value,
+                r1,
+                motion.mod_pill_w.value,
+                26.0,
+                6.0,
+                lerp_color(Color::rgba(1.0, 1.0, 1.0, 0.16), accent.with_alpha(0.28), pwr).with_alpha(0.28 * a1),
+            );
+            c.stroke_round_rect(
+                motion.mod_pill_x.value,
+                r1,
+                motion.mod_pill_w.value,
+                26.0,
+                6.0,
+                1.0,
+                lerp_color(Color::rgba(1.0, 1.0, 1.0, 0.30), accent.with_alpha(0.75), pwr).with_alpha(0.75 * a1),
+            );
+            for (i, &bm) in BoardMod::ALL.iter().enumerate() {
+                let (bx, _, bw, _) = self.mod_seg_rect(i);
+                let sel = settings.board_mod == bm;
+                let hov = in_rect(self.hover_x, self.hover_y, (bx, r1, bw, 26.0));
+                draw_seg_text(c, bx, r1, bw, 26.0, bm.label(), sel, hov, a1, p);
+            }
+
+            let r2 = sy + 126.0;
+            let a2 = row_a(2);
+            draw_row_lbl(c, r2, "Stabilizers", a2);
+            let stab_name = settings
+                .stabilizer_pack
+                .as_deref()
+                .and_then(|id| self.find_pack(id))
+                .map(|pk| pk.name.as_str())
+                .unwrap_or("Match");
+            let stab_sel = settings.stabilizer_pack.is_some();
+            let stab_hov = in_rect(self.hover_x, self.hover_y, (ctrl_x, r2, ctrl_w, 26.0));
+            draw_seg_btn(c, ctrl_x, r2, ctrl_w, 26.0, stab_name, stab_sel, stab_hov, accent, pwr, a2, p);
+
+            let r3 = sy + 164.0;
+            let a3 = row_a(3);
+            draw_row_lbl(c, r3, "Mouse", a3);
+            c.fill_round_rect(ctrl_x, r3, ctrl_w, 26.0, 6.0, Color::rgba(1.0, 1.0, 1.0, 0.03 * a3));
+            c.fill_round_rect(
+                motion.mouse_pill_x.value,
+                r3,
+                motion.mouse_pill_w.value,
+                26.0,
+                6.0,
+                lerp_color(Color::rgba(1.0, 1.0, 1.0, 0.16), accent.with_alpha(0.28), pwr).with_alpha(0.28 * a3),
+            );
+            c.stroke_round_rect(
+                motion.mouse_pill_x.value,
+                r3,
+                motion.mouse_pill_w.value,
+                26.0,
+                6.0,
+                1.0,
+                lerp_color(Color::rgba(1.0, 1.0, 1.0, 0.30), accent.with_alpha(0.75), pwr).with_alpha(0.75 * a3),
+            );
+            for (i, &mc) in MouseClickMode::ALL.iter().enumerate() {
+                let (bx, _, bw, _) = self.mouse_seg_rect(i);
+                let sel = settings.mouse_clicks == mc;
+                let hov = in_rect(self.hover_x, self.hover_y, (bx, r3, bw, 26.0));
+                draw_seg_text(c, bx, r3, bw, 26.0, mc.label(), sel, hov, a3, p);
+            }
+
+            let r4 = sy + 202.0;
+            let a4 = row_a(4);
+            draw_row_lbl(c, r4, "Custom", a4);
+            let (import_x, _, half, _) = self.custom_btn_rect(0);
+            let folder_x = self.custom_btn_rect(1).0;
+            let imp_hov = in_rect(self.hover_x, self.hover_y, (import_x, r4, half, 26.0));
+            let dir_hov = in_rect(self.hover_x, self.hover_y, (folder_x, r4, half, 26.0));
+            draw_seg_btn(c, import_x, r4, half, 26.0, "+ Sound", false, imp_hov, accent, pwr, a4, p);
+            draw_seg_btn(c, folder_x, r4, half, 26.0, "Packs Folder", false, dir_hov, accent, pwr, a4, p);
+
+            c.draw_line(sx + 14.0, sy + 242.0, sx + sw - 14.0, sy + 242.0, 1.0, scale_alpha(p.hairline, st_a));
+
+            let r5 = sy + 258.0;
+            let a5 = row_a(5);
+            let toggles = [
+                (settings.launch_at_startup, motion.cb_anim[1].value, "Startup"),
+                (settings.auto_pause_fullscreen, motion.cb_anim[2].value, "Fullscreen"),
+                (settings.show_wpm, motion.cb_anim[3].value, "WPM"),
+                (settings.glass, motion.cb_anim[4].value, "Glass"),
+            ];
+            for (i, &(val, anim_t, label)) in toggles.iter().take(if HAS_GLASS { 4 } else { 3 }).enumerate() {
+                let (tx, _, col_w, _) = self.toggle_rect(i);
+                let hov = in_rect(self.hover_x, self.hover_y, (tx, r5, col_w, 26.0));
+                draw_checkbox_anim(c, tx, r5 + 6.0, anim_t, hov, accent, pwr * a5, 0.0, p);
+                c.draw_text(
+                    label,
+                    tx + 20.0,
+                    r5,
+                    col_w - 22.0,
+                    26.0,
+                    10.5,
+                    FontWeight::Medium,
+                    if val || hov { p.ink.with_alpha(a5) } else { p.ink_secondary.with_alpha(a5) },
+                    TextAlign::Left,
+                );
+            }
         }
 
-        c.draw_line(sx + 14.0, sy + 242.0, sx + sw - 14.0, sy + 242.0, 1.0, p.hairline.with_alpha(st_a));
+        c.pop_clip();
+        c.stroke_round_rect(sx, sy, sw, sh, 10.0, 1.0, scale_alpha(p.border, st_a));
+        c.reset_transform();
+    }
 
-        let r6 = sy + 252.0;
-        let a6 = row_a(6);
-        c.draw_text("About", lbl_x, r6 - 1.0, 78.0, 15.0, 10.5, FontWeight::Medium, p.ink_secondary.with_alpha(a6), TextAlign::Left);
+    /// ISLEit-structured About view: Hero card, 4 hairline metadata rows, and side-by-side pill CTAs.
+    fn draw_about_tab(
+        &self,
+        c: &mut Canvas<'_>,
+        motion: &MotionState,
+        accent: Color,
+        pwr: f32,
+        sx: f32,
+        sy: f32,
+        sw: f32,
+        alpha: f32,
+        p: &Palette,
+    ) {
+        let pad = 14.0;
+        let x = sx + pad;
+        let w = sw - pad * 2.0;
+
+        // Hero card: CLACKit icon + CLACKit + vX.Y.Z
+        let hero_y = sy + 48.0;
+        let hero_h = 68.0;
+        c.fill_round_rect(x, hero_y, w, hero_h, 10.0, Color::rgba(1.0, 1.0, 1.0, 0.055 * alpha));
+        c.stroke_round_rect(x, hero_y, w, hero_h, 10.0, 1.0, scale_alpha(p.hairline, alpha));
+
+        Self::draw_live_icon(
+            c,
+            x + 14.0,
+            hero_y + 12.0,
+            44.0,
+            accent,
+            motion.hero_press.value,
+            pwr.max(0.75) * alpha,
+            0.0,
+        );
+        c.draw_text(
+            "CLACKit",
+            x + 72.0,
+            hero_y + 12.0,
+            w - 86.0,
+            26.0,
+            18.5,
+            FontWeight::Bold,
+            p.ink.with_alpha(alpha),
+            TextAlign::Left,
+        );
         c.draw_text_font(
             FONT_MONO,
             concat!("v", env!("CARGO_PKG_VERSION")),
-            lbl_x,
-            r6 + 13.0,
-            78.0,
-            14.0,
-            8.8,
-            FontWeight::Normal,
-            p.ink_muted.with_alpha(a6),
+            x + 73.0,
+            hero_y + 39.0,
+            w - 86.0,
+            16.0,
+            10.8,
+            FontWeight::Medium,
+            p.ink_secondary.with_alpha(alpha),
             TextAlign::Left,
         );
-        let star_x = self.about_btn_rect(0).0;
+
+        // Hairline metadata rows
+        let rows: [(&str, &str); 4] = [
+            ("Version", concat!("v", env!("CARGO_PKG_VERSION"))),
+            ("Author", "jokwa135"),
+            ("License", "MIT"),
+            ("Source", "github.com/jokwa135/clackit"),
+        ];
+        let mut ry = sy + 126.0;
+        let row_h = 28.0;
+        for (idx, &(label, value)) in rows.iter().enumerate() {
+            c.draw_text(
+                label,
+                x,
+                ry,
+                84.0,
+                row_h,
+                11.0,
+                FontWeight::Medium,
+                p.ink_secondary.with_alpha(alpha),
+                TextAlign::Left,
+            );
+            c.draw_text(
+                value,
+                x + 90.0,
+                ry,
+                w - 90.0,
+                row_h,
+                11.0,
+                FontWeight::SemiBold,
+                p.ink.with_alpha(alpha),
+                TextAlign::Right,
+            );
+            if idx + 1 < rows.len() {
+                c.draw_line(x, ry + row_h, x + w, ry + row_h, 1.0, scale_alpha(p.hairline, 0.85 * alpha));
+            }
+            ry += row_h;
+        }
+
+        // Bottom hairline divider
+        c.draw_line(x, sy + 247.0, x + w, sy + 247.0, 1.0, scale_alpha(p.hairline, alpha));
+
+        // Side-by-side full-pill action buttons
+        let (star_x, _, bw, bh) = self.about_btn_rect(0);
         let coffee_x = self.about_btn_rect(1).0;
-        let star_hov = in_rect(self.hover_x, self.hover_y, (star_x, r6, half, 28.0));
-        let coffee_hov = in_rect(self.hover_x, self.hover_y, (coffee_x, r6, half, 28.0));
+        let by = sy + 260.0;
+        let star_hov = in_rect(self.hover_x, self.hover_y, (star_x, by, bw, bh));
+        let coffee_hov = in_rect(self.hover_x, self.hover_y, (coffee_x, by, bw, bh));
         let star_prs = self.pressed_btn == Some(HitTarget::SettingsStarGithub);
         let coffee_prs = self.pressed_btn == Some(HitTarget::SettingsBuyCoffee);
 
-        let star_col = draw_about_btn(c, star_x, r6, half, 28.0, "Star on GitHub", star_hov, star_prs, accent, pwr, a6, p);
-        draw_star_glyph(c, star_x + 17.0, r6 + 14.0, 4.9, star_col);
-
-        let coffee_col = draw_about_btn(c, coffee_x, r6, half, 28.0, "Buy Me a Coffee", coffee_hov, coffee_prs, accent, pwr, a6, p);
-        draw_coffee_glyph(c, coffee_x + 17.0, r6 + 14.5, coffee_col);
-
-        c.pop_clip();
-        c.stroke_round_rect(sx, sy, sw, sh, 10.0, 1.0, p.border.with_alpha(st_a));
-        c.reset_transform();
+        let gold = Color::rgb(0.96, 0.65, 0.14);
+        draw_about_pill_btn(
+            c,
+            star_x,
+            by,
+            bw,
+            bh,
+            "Star on GitHub",
+            AboutGlyph::Star,
+            star_hov,
+            star_prs,
+            accent,
+            lerp_color(p.ink_secondary, accent, pwr.max(0.75)),
+            pwr,
+            alpha,
+            p,
+        );
+        draw_about_pill_btn(
+            c,
+            coffee_x,
+            by,
+            bw,
+            bh,
+            "Buy Me a Coffee",
+            AboutGlyph::Coffee,
+            coffee_hov,
+            coffee_prs,
+            accent,
+            gold,
+            pwr,
+            alpha,
+            p,
+        );
     }
 
     fn draw_glass_button_shell_anim(
@@ -1767,53 +1969,68 @@ fn draw_coffee_glyph(c: &mut Canvas<'_>, cx: f32, cy: f32, col: Color) {
     c.draw_line(cx + 0.4, cy - 4.0, cx + 0.9, cy - 5.4, 1.1, col);
 }
 
-fn draw_about_btn(
+#[derive(Clone, Copy)]
+enum AboutGlyph {
+    Star,
+    Coffee,
+}
+
+fn draw_about_pill_btn(
     c: &mut Canvas<'_>,
     x: f32,
     y: f32,
     w: f32,
     h: f32,
     label: &str,
+    glyph: AboutGlyph,
     hovered: bool,
     pressed: bool,
     accent: Color,
+    glyph_color: Color,
     pwr: f32,
     alpha: f32,
     p: &Palette,
-) -> Color {
+) {
     let active = hovered || pressed;
+    let r = h * 0.5;
     let fill = if pressed {
-        lerp_color(Color::rgba(1.0, 1.0, 1.0, 0.14), accent.with_alpha(0.24), pwr)
+        lerp_color(Color::rgba(1.0, 1.0, 1.0, 0.16), accent.with_alpha(0.28), pwr)
     } else if hovered {
-        lerp_color(Color::rgba(1.0, 1.0, 1.0, 0.10), accent.with_alpha(0.18), pwr)
+        lerp_color(Color::rgba(1.0, 1.0, 1.0, 0.12), accent.with_alpha(0.20), pwr)
     } else {
-        Color::rgba(1.0, 1.0, 1.0, 0.04)
+        Color::rgba(1.0, 1.0, 1.0, 0.06)
     };
     let border = if active {
-        lerp_color(Color::rgba(1.0, 1.0, 1.0, 0.28), accent.with_alpha(0.72), pwr)
+        lerp_color(Color::rgba(1.0, 1.0, 1.0, 0.28), accent.with_alpha(0.75), pwr)
     } else {
         p.border
     };
-    c.fill_round_rect(x, y, w, h, 6.0, fill.with_alpha(fill.a * alpha));
-    c.stroke_round_rect(x, y, w, h, 6.0, 1.0, border.with_alpha(border.a * alpha));
-    let fg = if active { p.ink } else { p.ink_secondary };
-    let icon_col = if active {
-        lerp_color(p.ink, accent, pwr).with_alpha(alpha)
-    } else {
-        p.ink_secondary.with_alpha(alpha)
-    };
+    c.fill_round_rect(x, y, w, h, r, fill.with_alpha(fill.a * alpha));
+    c.stroke_round_rect(x, y, w, h, r, 1.0, border.with_alpha(border.a * alpha));
+
+    let font_sz = 10.5;
+    let label_w = c.measure_text_width(label, font_sz, FontWeight::SemiBold);
+    let icon_span = 12.0;
+    let gap = 7.0;
+    let start_x = x + (w - (icon_span + gap + label_w)).max(10.0) * 0.5;
+    let cy = y + h * 0.5;
+    let fg = p.ink.with_alpha(alpha);
+    let ic_col = glyph_color.with_alpha(alpha);
+    match glyph {
+        AboutGlyph::Star => draw_star_glyph(c, start_x + 5.5, cy, 5.2, ic_col),
+        AboutGlyph::Coffee => draw_coffee_glyph(c, start_x + 6.0, cy + 0.4, ic_col),
+    }
     c.draw_text(
         label,
-        x + 26.0,
+        start_x + icon_span + gap,
         y,
-        w - 32.0,
+        (w - (start_x - x) - icon_span - gap - 6.0).max(20.0),
         h,
-        9.6,
-        if active { FontWeight::SemiBold } else { FontWeight::Medium },
-        fg.with_alpha(alpha),
+        font_sz,
+        FontWeight::SemiBold,
+        fg,
         TextAlign::Left,
     );
-    icon_col
 }
 
 fn draw_seg_text(
@@ -1945,6 +2162,10 @@ fn contrast_fg(bg: Color) -> Color {
     } else {
         Color::rgb(0.06, 0.06, 0.07)
     }
+}
+
+fn scale_alpha(c: Color, factor: f32) -> Color {
+    c.with_alpha(c.a * factor)
 }
 
 fn lerp_color(a: Color, b: Color, t: f32) -> Color {
@@ -2124,11 +2345,12 @@ fn build_keyboard_layout(
     }
 
     // Row 4: Bottom row
+    let meta_lbl = if cfg!(target_os = "macos") { "CMD" } else { "WIN" };
     match layout {
         KeyboardLayout::Sixty | KeyboardLayout::Tkl | KeyboardLayout::Full => {
             let r4: &[(&str, &str, f32, KeyRole)] = &[
                 ("ControlLeft", "CTRL", 1.25, Modifier),
-                ("MetaLeft", "WIN", 1.25, Modifier),
+                ("MetaLeft", meta_lbl, 1.25, Modifier),
                 ("AltLeft", "ALT", 1.25, Modifier),
                 ("Space", "", 6.25, Alpha),
                 ("AltRight", "ALT", 1.25, Modifier),
@@ -2145,7 +2367,7 @@ fn build_keyboard_layout(
         KeyboardLayout::SixtyFive | KeyboardLayout::SeventyFive => {
             let r4: &[(&str, &str, f32, KeyRole)] = &[
                 ("ControlLeft", "CTRL", 1.25, Modifier),
-                ("MetaLeft", "WIN", 1.25, Modifier),
+                ("MetaLeft", meta_lbl, 1.25, Modifier),
                 ("AltLeft", "ALT", 1.25, Modifier),
                 ("Space", "", 6.25, Alpha),
                 ("AltRight", "ALT", 1.0, Modifier),

@@ -333,6 +333,24 @@ impl<'a> Canvas<'a> {
         self.draw_text_font("", text, x, y, w, h, size, weight, color, align);
     }
 
+    pub fn measure_text_width(&mut self, text: &str, size: f32, _weight: FontWeight) -> f32 {
+        if text.is_empty() {
+            return 0.0;
+        }
+        let bank = fonts();
+        let px_size = (size * self.scale).max(6.0);
+        let mut total = 0.0f32;
+        for ch in text.chars() {
+            let font = bank
+                .fallback
+                .as_ref()
+                .filter(|_| !bank.ui.has_glyph(ch))
+                .unwrap_or(&bank.ui);
+            total += font.metrics(ch, px_size).advance_width;
+        }
+        total / self.scale.max(0.5)
+    }
+
     pub fn draw_text_font(
         &mut self,
         _family: &str,

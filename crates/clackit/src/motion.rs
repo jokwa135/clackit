@@ -8,7 +8,7 @@ use hc_audio::mixer::WAVE_SLOTS;
 use hc_audio::settings::{BoardMod, KeyboardLayout, MouseClickMode, Settings};
 use hc_glass::d2d::Color;
 
-use crate::ui::{ClackUi, DROPDOWN_ROW_H, HAS_GLASS, HERO_RECT, HitTarget, PICKER_RECT, SliderId, UiRect, in_rect};
+use crate::ui::{ClackUi, DROPDOWN_ROW_H, HAS_GLASS, HERO_RECT, HitTarget, PICKER_RECT, SettingsTab, SliderId, UiRect, in_rect};
 
 #[derive(Clone, Copy, Debug)]
 pub struct SmoothVal {
@@ -111,6 +111,8 @@ pub struct MotionState {
     pub settings_open: SpringVal,
     pub tab_pill_x: SpringVal,
     pub tab_pill_w: SpringVal,
+    pub settings_tab_pill_x: SpringVal,
+    pub settings_tab_pill_w: SpringVal,
     pub layout_pill_x: SpringVal,
     pub layout_pill_w: SpringVal,
     pub mod_pill_x: SpringVal,
@@ -171,6 +173,8 @@ impl MotionState {
             settings_open: SpringVal::new(0.0, 340.0, 24.0),
             tab_pill_x: SpringVal::new(10.0, 420.0, 28.0),
             tab_pill_w: SpringVal::new(42.0, 420.0, 28.0),
+            settings_tab_pill_x: SpringVal::new(0.0, 420.0, 28.0),
+            settings_tab_pill_w: SpringVal::new(62.0, 420.0, 28.0),
             layout_pill_x: SpringVal::new(0.0, 420.0, 28.0),
             layout_pill_w: SpringVal::new(40.0, 420.0, 28.0),
             mod_pill_x: SpringVal::new(0.0, 420.0, 28.0),
@@ -325,6 +329,8 @@ impl MotionState {
         active |= self.settings_open.step(dt);
         active |= self.tab_pill_x.step(dt);
         active |= self.tab_pill_w.step(dt);
+        active |= self.settings_tab_pill_x.step(dt);
+        active |= self.settings_tab_pill_w.step(dt);
         active |= self.layout_pill_x.step(dt);
         active |= self.layout_pill_w.step(dt);
         active |= self.mod_pill_x.step(dt);
@@ -417,13 +423,25 @@ impl MotionState {
         self.active = active || !self.key_glow.is_empty() || !self.ripples.is_empty();
     }
 
+    /// Returns current active WPM while typing, or `None` when idle.
+    pub fn active_wpm(&self) -> Option<u32> {
+        if self.wpm_alpha.target > 0.5 {
+            let v = self.wpm_display.value.round() as u32;
+            (v > 0).then_some(v)
+        } else {
+            None
+        }
+    }
+
     /// Slides the open settings panel's pills to the current choices, or jumps there with `snap`.
     pub fn move_settings_pills(&mut self, ui: &ClackUi, s: &Settings, snap: bool) {
         let index = |found: Option<usize>| found.unwrap_or(0);
+        let tab = ui.settings_tab_rect(index(SettingsTab::ALL.iter().position(|&t| t == ui.settings_tab)));
         let layout = ui.layout_seg_rect(index(KeyboardLayout::ALL.iter().position(|&l| l == s.layout)));
         let board = ui.mod_seg_rect(index(BoardMod::ALL.iter().position(|&m| m == s.board_mod)));
         let mouse = ui.mouse_seg_rect(index(MouseClickMode::ALL.iter().position(|&m| m == s.mouse_clicks)));
         for (rect, pill_x, pill_w) in [
+            (tab, &mut self.settings_tab_pill_x, &mut self.settings_tab_pill_w),
             (layout, &mut self.layout_pill_x, &mut self.layout_pill_w),
             (board, &mut self.mod_pill_x, &mut self.mod_pill_w),
             (mouse, &mut self.mouse_pill_x, &mut self.mouse_pill_w),

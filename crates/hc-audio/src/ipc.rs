@@ -63,10 +63,12 @@ where
         pid: std::process::id(),
     };
     std::fs::create_dir_all(data_dir)?;
+    let rpc_tmp = data_dir.join("rpc.json.tmp");
     std::fs::write(
-        data_dir.join("rpc.json"),
+        &rpc_tmp,
         serde_json::to_vec_pretty(&info).unwrap_or_default(),
     )?;
+    std::fs::rename(&rpc_tmp, data_dir.join("rpc.json"))?;
 
     let on_cmd = Arc::new(on_cmd);
     let get_status = Arc::new(get_status);
@@ -205,8 +207,14 @@ where
 
 fn write_resp(stream: &mut TcpStream, status: u16, body: Value) -> std::io::Result<()> {
     let payload = body.to_string();
+    let status_text = match status {
+        200 => "OK",
+        400 => "Bad Request",
+        403 => "Forbidden",
+        _ => "Error",
+    };
     let header = format!(
-        "HTTP/1.1 {status} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {status} {status_text}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         payload.len()
     );
     stream.write_all(header.as_bytes())?;

@@ -12,7 +12,7 @@ use hc_audio::custom::{all_pack_entries, import_single_sound};
 use hc_audio::hook::{HookEvent, start_keyboard_hook, start_mouse_hook};
 use hc_audio::ipc::{IpcCommand, start_rpc_server};
 use hc_audio::mixer::{AudioEngine, WAVE_SLOTS};
-use hc_audio::pack::{PACKS, PackEntry, SwitchCategory};
+use hc_audio::pack::{PACKS, PackEntry, SwitchCategory, load_pack};
 use hc_audio::settings::{
     KeyboardLayout, MouseClickMode, Settings, TRAY_ARG, custom_packs_dir, default_data_dir,
     is_launch_at_startup, set_launch_at_startup,
@@ -29,7 +29,7 @@ use winit::window::{ResizeDirection, Window, WindowAttributes, WindowId};
 
 use crate::motion::MotionState;
 use crate::ui::{
-    ClackUi, FilterTab, HitTarget, MAX_WIN_H, MAX_WIN_W, ResizeEdge, SliderId,
+    ClackUi, FilterTab, HitTarget, MAX_WIN_H, MAX_WIN_W, ResizeEdge, SettingsTab, SliderId,
 };
 use crate::unix_platform::{
     FullscreenProbe, open_target, pick_audio_file, show_error, show_error_blocking,
@@ -86,6 +86,8 @@ struct MacApp {
     pressed_key: Option<(&'static str, f32, f32)>,
     last_frame: Instant,
     last_cursor: (f32, f32),
+    last_isleit_wpm: Option<u32>,
+    last_isleit_wpm_push: Instant,
 }
 
 impl MacApp {
@@ -163,14 +165,25 @@ impl MacApp {
             w,
             h,
         );
-        let ui = ClackUi::new(initial_settings.layout, w, h, packs);
+        let open_about = std::env::args().any(|a| a == "--about");
+        let open_settings = open_about || std::env::args().any(|a| a == "--settings");
+        let mut ui = ClackUi::new(initial_settings.layout, w, h, packs);
+        if open_settings {
+            ui.settings_open = true;
+            if open_about {
+                ui.settings_tab = SettingsTab::About;
+            }
+            motion.settings_open.snap(1.0);
+        }
         let (tx0, _, tw0, _) = ui.tab_rect_in(0);
         motion.tab_pill_x.snap(tx0);
         motion.tab_pill_w.snap(tw0);
         motion.snap_checkboxes(&initial_settings);
         motion.move_settings_pills(&ui, &initial_settings, true);
 
-        Ok(Self {
+        hc_audio::isleit::register();
+
+        let app = Self {
             data_dir,
             settings,
             engine,
@@ -189,7 +202,26 @@ impl MacApp {
             pressed_key: None,
             last_frame: Instant::now(),
             last_cursor: (-100.0, -100.0),
-        })
+            last_isleit_wpm: None,
+            last_isleit_wpm_push: Instant::now(),
+        };
+        app.push_isleit(None, true);
+        Ok(app)
+    }
+
+    fn push_isleit(&self, toast: Option<String>, urgent: bool) {
+        let s = self.settings.read();
+        let meta = self.ui.find_pack(&s.pack_id);
+        let state = hc_audio::isleit::IsleState {
+            pack_name: meta.map_or_else(|| "Custom".to_string(), |m| m.name.clone()),
+            category: meta.map(|m| m.category.label()).unwrap_or("Custom"),
+            board_mod: s.board_mod.label(),
+            enabled: s.enabled,
+            volume: s.volume,
+            wpm: self.motion.active_wpm(),
+            stem_rgba: meta.map(|m| m.stem_rgba).unwrap_or(0xF2D08FFF),
+        };
+        hc_audio::isleit::push_state(state, toast, urgent);
     }
 
     fn save_settings(&mut self) {
@@ -223,6 +255,15 @@ impl MacApp {
         self.engine.set_enabled(next);
         self.motion.set_power(next);
         self.save_settings();
+        let name = {
+            let s = self.settings.read();
+            self.ui
+                .find_pack(&s.pack_id)
+                .map(|p| p.name.clone())
+                .unwrap_or_else(|| "CLACKit".into())
+        };
+        let msg = if next { format!("{name} · ON") } else { "Muted".to_string() };
+        self.push_isleit(Some(msg), true);
     }
 
     fn set_enabled(&mut self, enabled: bool) {
@@ -230,6 +271,7 @@ impl MacApp {
         self.engine.set_enabled(enabled);
         self.motion.set_power(enabled);
         self.save_settings();
+        self.push_isleit(None, true);
     }
 
     fn select_pack(&mut self, id: &str, audition: bool) {
@@ -243,8 +285,9 @@ impl MacApp {
         }
         self.settings.write().pack_id = id.to_string();
         self.save_settings();
-        if let Some(meta) = self.ui.find_pack(id) {
+        if let Some(meta) = self.ui.find_pack(id).cloned() {
             self.motion.set_stem_target(Color::from_rgba_u32(meta.stem_rgba));
+            self.push_isleit(Some(meta.name), true);
         }
         if audition {
             self.audition_space();
@@ -436,7 +479,6 @@ impl MacApp {
                         }
                     }
                     IpcCommand::Quit => {
-                        hc_audio::isleit::remove_widget();
                         event_loop.exit();
                     }
                 },
@@ -445,12 +487,9 @@ impl MacApp {
     }
 
     fn render(&mut self) {
-        let Some(window) = self.window.as_ref() else {
+        if self.window.is_none() || self.surface.is_none() {
             return;
-        };
-        let Some(surface) = self.surface.as_mut() else {
-            return;
-        };
+        }
 
         let now = Instant::now();
         let dt = now.duration_since(self.last_frame).as_secs_f32().min(0.05);
@@ -461,6 +500,23 @@ impl MacApp {
         let dragging = self.dragging_knob.map(|(id, ..)| id);
         self.motion.follow_ui(&self.ui, &self.settings.read(), dragging);
         self.motion.tick(dt, &wl, &wr);
+
+        let cur_wpm = self.motion.active_wpm();
+        if cur_wpm != self.last_isleit_wpm
+            && (cur_wpm.is_none()
+                || self.last_isleit_wpm_push.elapsed() >= Duration::from_millis(1200))
+        {
+            self.last_isleit_wpm = cur_wpm;
+            self.last_isleit_wpm_push = now;
+            self.push_isleit(None, cur_wpm.is_none());
+        }
+
+        let Some(window) = self.window.as_ref() else {
+            return;
+        };
+        let Some(surface) = self.surface.as_mut() else {
+            return;
+        };
 
         let scale = window.scale_factor() as f32;
         let sz = window.inner_size();
@@ -549,6 +605,7 @@ impl ApplicationHandler for MacApp {
             self.save_settings();
         }
         self.engine.shutdown();
+        hc_audio::isleit::remove_widget();
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
@@ -612,12 +669,17 @@ impl ApplicationHandler for MacApp {
                                 self.ui.settings_open = false;
                                 self.motion.settings_open.set(0.0);
                             }
+                            HitTarget::SettingsTab(tab) => {
+                                self.ui.settings_tab = tab;
+                                self.move_settings_pills(false);
+                            }
                             HitTarget::SettingsLayout(lay) => self.set_layout(lay),
                             HitTarget::SettingsBoardMod(bm) => {
                                 self.settings.write().board_mod = bm;
                                 self.engine.set_board_mod(bm);
                                 self.move_settings_pills(false);
                                 self.save_settings();
+                                self.push_isleit(None, true);
                             }
                             HitTarget::SettingsStabilizer => self.step_stabilizer(1),
                             HitTarget::SettingsMouse(mode) => self.set_mouse_mode(mode),
@@ -741,6 +803,28 @@ fn resize_direction(edge: ResizeEdge) -> ResizeDirection {
 
 pub fn run() {
     let _ = env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).try_init();
+    let args: Vec<String> = std::env::args().collect();
+    if args.iter().any(|a| a == "--version" || a == "-V") {
+        println!("CLACKit {}", env!("CARGO_PKG_VERSION"));
+        return;
+    }
+    if args.iter().any(|a| a == "--check") {
+        let mut ok = 0usize;
+        for pack in PACKS {
+            match load_pack(pack.id) {
+                Ok(loaded) => {
+                    ok += 1;
+                    let _ = loaded.total_frames();
+                }
+                Err(e) => {
+                    eprintln!("FAIL {}: {e}", pack.id);
+                    std::process::exit(1);
+                }
+            }
+        }
+        println!("CLACKit {} OK | packs={ok}/{}", env!("CARGO_PKG_VERSION"), PACKS.len());
+        return;
+    }
     let result = EventLoop::new().map_err(anyhow::Error::from).and_then(|event_loop| {
         let mut app = MacApp::new()?;
         Ok(event_loop.run_app(&mut app)?)

@@ -769,6 +769,27 @@ impl<'a> Canvas<'a> {
         let family = self.default_font.clone();
         self.draw_text_font(&family, text, x, y, w, h, size, weight, color, align);
     }
+
+    pub fn measure_text_width(&mut self, text: &str, size: f32, weight: FontWeight) -> f32 {
+        if text.is_empty() {
+            return 0.0;
+        }
+        let family = self.default_font.clone();
+        let Some(layout) =
+            self.d2d
+                .get_layout(&family, text, size, weight, TextAlign::Left, 4096.0, 256.0)
+        else {
+            return text.chars().count() as f32 * size * 0.56;
+        };
+        unsafe {
+            let mut metrics = Default::default();
+            if layout.GetMetrics(&mut metrics).is_ok() {
+                metrics.widthIncludingTrailingWhitespace
+            } else {
+                text.chars().count() as f32 * size * 0.56
+            }
+        }
+    }
 }
 
 impl Drop for Canvas<'_> {
