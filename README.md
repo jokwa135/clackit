@@ -57,6 +57,9 @@ When [ISLEit](https://github.com/jokwa135/isleit) is running on Windows, CLACKit
 - **Dynamic Island Toasts**: Fires crisp toast notifications (`isleit.toast`) when switching packs or toggling mute, and cleans up its card on exit (`isleit.removeWidget`).
 - **Zero Overhead When Absent**: All RPC calls run off the UI thread with strict 250ms timeouts and stay completely silent when ISLEit is not installed.
 
+- **Everyday Comforts**: Optional live WPM readout, dark mode, minimize-to-tray, launch-at-startup (starts hidden in the tray), and settings that persist between sessions.
+- **Plays Well With Your Setup**: Optional ISLEit Dynamic Island integration (live switch/volume card and toasts) and a local authenticated JSON-RPC control server for companion apps. 100% local — no keystrokes, telemetry, or personal data ever leave your machine.
+
 ## Download & Install
 
 ### Package Managers (Recommended)
